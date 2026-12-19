@@ -15,6 +15,7 @@ namespace Tsui.ProfilerInsight.Settings
         [SerializeField] private int targetFrameRate = DetectionSettings.DefaultTargetFrameRate;
         [SerializeField] private int baselineWindow = DetectionSettings.DefaultBaselineWindow;
         [SerializeField] private int minBaselineFrames = DetectionSettings.DefaultMinBaselineFrames;
+        [SerializeField] private int maxSegmentFrames = DetectionSettings.DefaultMaxSegmentFrames;
         [SerializeField] private int maxRecords = ProfilerInsightDataProvider.DefaultMaxRecords;
 
         public bool MonitoringEnabled
@@ -34,7 +35,8 @@ namespace Tsui.ProfilerInsight.Settings
                 DynamicMultiplier = dynamicMultiplier,
                 TargetFrameRate = targetFrameRate,
                 BaselineWindow = baselineWindow,
-                MinBaselineFrames = minBaselineFrames
+                MinBaselineFrames = minBaselineFrames,
+                MaxSegmentFrames = maxSegmentFrames
             };
         }
 

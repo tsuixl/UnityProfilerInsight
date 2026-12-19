@@ -8,13 +8,14 @@ namespace Tsui.ProfilerInsight.Capture
     {
         private readonly IProfilerDataSource source;
         private readonly StutterDetector detector;
-        private readonly StutterMerger merger = new StutterMerger();
+        private readonly StutterMerger merger;
         private bool enabled;
 
         public FrameMonitor(IProfilerDataSource source, DetectionSettings settings, bool enabled)
         {
             this.source = source;
             detector = new StutterDetector(settings);
+            merger = new StutterMerger(settings.MaxSegmentFrames);
             this.enabled = enabled;
             source.FrameRecorded += OnFrameRecorded;
             source.Reset += OnReset;
@@ -42,8 +43,11 @@ namespace Tsui.ProfilerInsight.Capture
 
         private void OnFrameRecorded(long frameIndex)
         {
-            if (!enabled || !source.TryReadFrameTime(frameIndex, out var frameMs, out _) ||
-                frameMs <= 0 || double.IsNaN(frameMs) || double.IsInfinity(frameMs))
+            if (!enabled || !source.TryReadFrameTime(frameIndex, out var timing))
+                return;
+
+            var frameMs = timing.FrameMs;
+            if (frameMs <= 0 || double.IsNaN(frameMs) || double.IsInfinity(frameMs))
                 return;
 
             var isStutter = detector.Process(frameMs, out var baselineMs, out var hasBaseline);

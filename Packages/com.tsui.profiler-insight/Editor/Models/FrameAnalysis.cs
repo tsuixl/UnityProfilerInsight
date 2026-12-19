@@ -7,6 +7,7 @@ namespace Tsui.ProfilerInsight.Models
     {
         public long FrameIndex { get; set; }
         public double FrameMs { get; set; }
+        public double EditorLoopMs { get; set; }
         public double BaselineMs { get; set; }
         public bool HasBaseline { get; set; }
         public long GcAllocBytes { get; set; }

@@ -8,6 +8,7 @@ namespace Tsui.ProfilerInsight.Profiler
     internal sealed class UnityProfilerDataSource : IProfilerDataSource, IDisposable
     {
         private const int MainThreadIndex = 0;
+        private const string EditorLoopMarkerName = "EditorLoop";
 
         public UnityProfilerDataSource()
         {
@@ -22,20 +23,16 @@ namespace Tsui.ProfilerInsight.Profiler
         public long FirstFrameIndex => ProfilerDriver.firstFrameIndex;
         public long LastFrameIndex => ProfilerDriver.lastFrameIndex;
 
-        public bool TryReadFrameTime(long frameIndex, out double frameMs, out double frameStartMs)
+        public bool TryReadFrameTime(long frameIndex, out FrameTiming timing)
         {
-            frameMs = 0;
-            frameStartMs = 0;
-            if (!IsInBuffer(frameIndex))
-                return false;
+            return TryReadFrameTime(frameIndex, !ProfilerDriver.profileEditor, out timing);
+        }
 
-            using var view = ProfilerDriver.GetRawFrameDataView((int)frameIndex, MainThreadIndex);
-            if (!view.valid || view.frameIndex != frameIndex)
-                return false;
-
-            frameMs = view.frameTimeMs;
-            frameStartMs = view.frameStartTimeMs;
-            return true;
+        internal bool TryReadEditorLoopTime(long frameIndex, out double editorLoopMs)
+        {
+            var hasTiming = TryReadFrameTime(frameIndex, excludeEditorLoop: true, out var timing);
+            editorLoopMs = timing.EditorLoopMs;
+            return hasTiming;
         }
 
         public FrameSnapshot ReadSnapshot(long frameIndex)
@@ -49,7 +46,16 @@ namespace Tsui.ProfilerInsight.Profiler
             if (!view.valid || view.frameIndex != frameIndex)
                 return null;
 
-            return ProfilerFrameReader.Read(view);
+            if (ProfilerDriver.profileEditor)
+            {
+                var fullTiming = new FrameTiming(view.frameTimeMs, view.frameStartTimeMs, 0);
+                return ProfilerFrameReader.Read(view, fullTiming, FrameDataView.invalidMarkerId);
+            }
+
+            if (!TryReadFrameTime(frameIndex, excludeEditorLoop: true, out var timing))
+                return null;
+
+            return ProfilerFrameReader.Read(view, timing, view.GetMarkerId(EditorLoopMarkerName));
         }
 
         public void Dispose()
@@ -67,6 +73,39 @@ namespace Tsui.ProfilerInsight.Profiler
         private void OnReset()
         {
             Reset?.Invoke();
+        }
+
+        private bool TryReadFrameTime(long frameIndex, bool excludeEditorLoop, out FrameTiming timing)
+        {
+            timing = default;
+            if (!IsInBuffer(frameIndex))
+                return false;
+
+            using var view = ProfilerDriver.GetRawFrameDataView((int)frameIndex, MainThreadIndex);
+            if (!view.valid || view.frameIndex != frameIndex)
+                return false;
+
+            var editorLoopMs = excludeEditorLoop ? ReadTopLevelEditorLoopTime(view) : 0;
+            timing = new FrameTiming(Math.Max(0, view.frameTimeMs - editorLoopMs), view.frameStartTimeMs, editorLoopMs);
+            return true;
+        }
+
+        private static double ReadTopLevelEditorLoopTime(RawFrameDataView view)
+        {
+            var editorLoopMarkerId = view.GetMarkerId(EditorLoopMarkerName);
+            if (editorLoopMarkerId == FrameDataView.invalidMarkerId)
+                return 0;
+
+            double editorLoopMs = 0;
+            var sampleCount = view.sampleCount;
+            // 索引 0 是线程根。采样按树的前序排列，跳过所有后代即可到达下一个顶层采样。
+            for (var index = 1; index < sampleCount; index += 1 + view.GetSampleChildrenCountRecursive(index))
+            {
+                if (view.GetSampleMarkerId(index) == editorLoopMarkerId)
+                    editorLoopMs += view.GetSampleTimeMs(index);
+            }
+
+            return editorLoopMs;
         }
 
         private bool IsInBuffer(long frameIndex)

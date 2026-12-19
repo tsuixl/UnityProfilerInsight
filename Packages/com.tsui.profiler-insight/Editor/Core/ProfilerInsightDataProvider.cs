@@ -66,19 +66,26 @@ namespace Tsui.ProfilerInsight.Core
             var baselineStart = Math.Max(firstFrameIndex, frameIndex - BaselineSelector.MaxFrameCount);
             for (var index = Math.Max(0, baselineStart); index < frameIndex; index++)
             {
-                if (source.TryReadFrameTime(index, out var frameMs, out _))
-                    frameTimes.Add((index, frameMs));
+                if (source.TryReadFrameTime(index, out var timing))
+                    frameTimes.Add((index, timing.FrameMs));
             }
 
-            var hasBaseline = BaselineSelector.TrySelect(frameTimes, out var baselineMs, out var referenceIndex);
-            var reference = hasBaseline ? source.ReadSnapshot(referenceIndex) : null;
+            var hasBaseline = BaselineSelector.TrySelect(frameTimes, out var baselineMs, out var referenceIndices);
+            var references = new List<FrameSnapshot>(referenceIndices.Length);
+            foreach (var index in referenceIndices)
+            {
+                var reference = source.ReadSnapshot(index);
+                if (reference != null)
+                    references.Add(reference);
+            }
+
             if (!hasBaseline && segment.HasValue)
             {
                 baselineMs = segment.Value.BaselineMs;
                 hasBaseline = segment.Value.HasBaseline;
             }
 
-            var analysis = FrameAnalyzer.Analyze(snapshot, reference, baselineMs, hasBaseline);
+            var analysis = FrameAnalyzer.Analyze(snapshot, references, baselineMs, hasBaseline);
             var record = existing ?? new CaptureRecord
             {
                 Id = nextRecordId++,
@@ -150,8 +157,8 @@ namespace Tsui.ProfilerInsight.Core
             if (!sessionStartMs.HasValue)
             {
                 sessionStartMs = firstFrameIndex >= 0 && firstFrameIndex != snapshot.FrameIndex &&
-                    source.TryReadFrameTime(firstFrameIndex, out _, out var firstFrameStartMs)
-                    ? firstFrameStartMs
+                    source.TryReadFrameTime(firstFrameIndex, out var firstTiming)
+                    ? firstTiming.FrameStartMs
                     : snapshot.FrameStartMs;
             }
 

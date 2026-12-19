@@ -214,6 +214,26 @@ namespace Tsui.ProfilerInsight.Tests.UI
         }
 
         [Test]
+        public void EditorLoopMetricIsVisibleOnlyWhenTimeWasExcluded()
+        {
+            var source = new TestProfilerDataSource();
+            source.AddFrame(5, 30, 1000, editorLoopMs: 12.3);
+            source.AddFrame(6, 20, 1020);
+            using var data = new ProfilerInsightDataProvider(source);
+            var withExclusion = data.CaptureFrame(5);
+            var withoutExclusion = data.CaptureFrame(6);
+            using var root = CreateRoot(data);
+            var label = root.CaptureDetail.Element.Q<Label>("frame-editor-loop");
+
+            root.CaptureDetail.Bind(withExclusion);
+            Assert.That(label.style.display.value, Is.EqualTo(DisplayStyle.Flex));
+            Assert.That(label.text, Is.EqualTo("EditorLoop 12.3 ms excluded"));
+
+            root.CaptureDetail.Bind(withoutExclusion);
+            Assert.That(label.style.display.value, Is.EqualTo(DisplayStyle.None));
+        }
+
+        [Test]
         public void AiAnalysisButtonIsDisabledWhenProviderCannotRequestAnalysis()
         {
             var source = new TestProfilerDataSource();

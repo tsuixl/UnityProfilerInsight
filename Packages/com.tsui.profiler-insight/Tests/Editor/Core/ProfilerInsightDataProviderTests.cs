@@ -16,11 +16,11 @@ namespace Tsui.ProfilerInsight.Tests.Core
             var source = new TestProfilerDataSource();
             for (var index = 10; index < 15; index++)
             {
-                var earlier = source.AddFrame(index, index, 1000 + (index - 10) * 20);
+                var earlier = source.AddFrame(index, index, 1000 + (index - 10) * 20, editorLoopMs: 60);
                 earlier.Roots = new[] { new SampleNode { Name = "PlayerLoop", SelfMs = index } };
             }
 
-            var target = source.AddFrame(15, 30, 1125);
+            var target = source.AddFrame(15, 30, 1125, editorLoopMs: 70);
             target.GcAllocBytes = 2048;
             target.Roots = new[] { new SampleNode { Name = "PlayerLoop", SelfMs = 20 } };
             using var provider = new ProfilerInsightDataProvider(source);
@@ -39,6 +39,7 @@ namespace Tsui.ProfilerInsight.Tests.Core
             var analysis = provider.GetAnalysis(record);
             Assert.That(analysis.HasBaseline, Is.True);
             Assert.That(analysis.FrameMs, Is.EqualTo(30));
+            Assert.That(analysis.EditorLoopMs, Is.EqualTo(70));
             Assert.That(analysis.GcAllocBytes, Is.EqualTo(2048));
             Assert.That(analysis.TopMarkers.Single().BaselineSelfMs, Is.EqualTo(12));
         }
@@ -79,6 +80,29 @@ namespace Tsui.ProfilerInsight.Tests.Core
 
             Assert.That(record.BaselineMs, Is.Zero);
             Assert.That(provider.GetAnalysis(record).HasBaseline, Is.False);
+        }
+
+        [Test]
+        public void SkipsAnUnreadableReferenceSnapshotWhileKeepingItsTimingInTheBaseline()
+        {
+            var source = new TestProfilerDataSource { UnreadableSnapshotIndex = 2 };
+            var frameTimes = new[] { 10, 11, 12, 19, 20 };
+            for (var index = 0; index < frameTimes.Length; index++)
+            {
+                var frame = source.AddFrame(index, frameTimes[index], 1000 + index * 20);
+                frame.Roots = new[] { new SampleNode { Name = "PlayerLoop", SelfMs = 2 + 2 * index } };
+            }
+
+            var target = source.AddFrame(5, 40, 1100);
+            target.Roots = new[] { new SampleNode { Name = "PlayerLoop", SelfMs = 20 } };
+            using var provider = new ProfilerInsightDataProvider(source);
+
+            var record = provider.CaptureFrame(5);
+            var analysis = provider.GetAnalysis(record);
+
+            Assert.That(analysis.HasBaseline, Is.True);
+            Assert.That(record.BaselineMs, Is.EqualTo(12));
+            Assert.That(analysis.TopMarkers.Single().BaselineSelfMs, Is.EqualTo(6));
         }
 
         [Test]
@@ -126,10 +150,17 @@ namespace Tsui.ProfilerInsight.Tests.Core
         public long FirstFrameIndex => frames.Count == 0 ? -1 : frames.Keys.First();
         public long LastFrameIndex => frames.Count == 0 ? -1 : frames.Keys.Last();
         public int SnapshotReads { get; private set; }
+        public long? UnreadableSnapshotIndex { get; set; }
 
-        public FrameSnapshot AddFrame(long frameIndex, double frameMs, double frameStartMs)
+        public FrameSnapshot AddFrame(long frameIndex, double frameMs, double frameStartMs, double editorLoopMs = 0)
         {
-            var snapshot = new FrameSnapshot { FrameIndex = frameIndex, FrameMs = frameMs, FrameStartMs = frameStartMs };
+            var snapshot = new FrameSnapshot
+            {
+                FrameIndex = frameIndex,
+                FrameMs = frameMs,
+                FrameStartMs = frameStartMs,
+                EditorLoopMs = editorLoopMs
+            };
             frames.Add(frameIndex, snapshot);
             return snapshot;
         }
@@ -139,9 +170,9 @@ namespace Tsui.ProfilerInsight.Tests.Core
             frames.Remove(frameIndex);
         }
 
-        public void RecordFrame(long frameIndex, double frameMs, double frameStartMs = 0)
+        public void RecordFrame(long frameIndex, double frameMs, double frameStartMs = 0, double editorLoopMs = 0)
         {
-            AddFrame(frameIndex, frameMs, frameStartMs);
+            AddFrame(frameIndex, frameMs, frameStartMs, editorLoopMs);
             FrameRecorded?.Invoke(frameIndex);
         }
 
@@ -151,18 +182,17 @@ namespace Tsui.ProfilerInsight.Tests.Core
             Reset?.Invoke();
         }
 
-        public bool TryReadFrameTime(long frameIndex, out double frameMs, out double frameStartMs)
+        public bool TryReadFrameTime(long frameIndex, out FrameTiming timing)
         {
-            frames.TryGetValue(frameIndex, out var frame);
-            frameMs = frame?.FrameMs ?? 0;
-            frameStartMs = frame?.FrameStartMs ?? 0;
-            return frame != null;
+            var found = frames.TryGetValue(frameIndex, out var frame);
+            timing = found ? new FrameTiming(frame.FrameMs, frame.FrameStartMs, frame.EditorLoopMs) : default;
+            return found;
         }
 
         public FrameSnapshot ReadSnapshot(long frameIndex)
         {
             SnapshotReads++;
-            return frames.TryGetValue(frameIndex, out var frame) ? frame : null;
+            return frameIndex != UnreadableSnapshotIndex && frames.TryGetValue(frameIndex, out var frame) ? frame : null;
         }
     }
 }

@@ -30,6 +30,7 @@ namespace Tsui.ProfilerInsight.UI.Views
         private readonly Label frameBaseline;
         private readonly Label frameDelta;
         private readonly Label frameGc;
+        private readonly Label frameEditorLoop;
         private readonly Label hierarchyTruncated;
 
         private CaptureRecord record;
@@ -56,6 +57,7 @@ namespace Tsui.ProfilerInsight.UI.Views
             frameBaseline = Element.Q<Label>("frame-baseline");
             frameDelta = Element.Q<Label>("frame-delta");
             frameGc = Element.Q<Label>("frame-gc");
+            frameEditorLoop = Element.Q<Label>("frame-editor-loop");
             hierarchyTruncated = Element.Q<Label>("hierarchy-truncated");
             frameNumber.style.unityFontStyleAndWeight = FontStyle.Bold;
             Element.Q<ToolbarSpacer>("detail-spacer").flex = true;
@@ -111,6 +113,7 @@ namespace Tsui.ProfilerInsight.UI.Views
             analyze.SetEnabled(frame != null && data.CanRequestAnalysis);
             analyze.tooltip = data.CanRequestAnalysis ? string.Empty : "AI analysis is not available yet.";
             InsightViewLayout.SetVisible(hierarchyTruncated, frame?.IsTruncated == true);
+            InsightViewLayout.SetVisible(frameEditorLoop, frame?.EditorLoopMs > 0);
             showAllMarkers = false;
             ShowAnalysis(false);
             reportView.Bind(record == null ? null : data.GetReport(record));
@@ -131,6 +134,9 @@ namespace Tsui.ProfilerInsight.UI.Views
                 ? $"Delta {InsightViewLayout.SignedMilliseconds(frame.FrameMs - frame.BaselineMs)} ms"
                 : "Delta -";
             frameGc.text = $"GC Alloc {InsightViewLayout.Bytes(frame.GcAllocBytes)}";
+            frameEditorLoop.text = frame.EditorLoopMs > 0
+                ? $"EditorLoop {InsightViewLayout.Milliseconds(frame.EditorLoopMs)} ms excluded"
+                : string.Empty;
 
             var nextId = 0;
             hierarchyItems = BuildTreeItems(frame.Roots, ref nextId);

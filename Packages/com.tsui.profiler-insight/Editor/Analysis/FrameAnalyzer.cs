@@ -7,16 +7,28 @@ namespace Tsui.ProfilerInsight.Analysis
 {
     internal static class FrameAnalyzer
     {
-        public static FrameAnalysis Analyze(FrameSnapshot target, FrameSnapshot reference, double baselineMs, bool hasBaseline)
+        public static FrameAnalysis Analyze(FrameSnapshot target, IReadOnlyList<FrameSnapshot> references,
+            double baselineMs, bool hasBaseline)
         {
             var markers = AggregateMarkers(target.Roots);
-            if (reference != null)
+            if (references.Count > 0 && markers.Count > 0)
             {
-                var referenceMarkers = AggregateMarkers(reference.Roots);
+                var referenceMarkers = references.Select(reference => AggregateMarkers(reference.Roots)).ToArray();
+                var selfTimes = new double[referenceMarkers.Length];
+                var middle = selfTimes.Length / 2;
                 foreach (var marker in markers.Values)
                 {
-                    if (referenceMarkers.TryGetValue(marker.Name, out var referenceMarker))
-                        marker.BaselineSelfMs = referenceMarker.SelfMs;
+                    for (var index = 0; index < referenceMarkers.Length; index++)
+                    {
+                        selfTimes[index] = referenceMarkers[index].TryGetValue(marker.Name, out var referenceMarker)
+                            ? referenceMarker.SelfMs
+                            : 0;
+                    }
+
+                    Array.Sort(selfTimes);
+                    marker.BaselineSelfMs = selfTimes.Length % 2 == 0
+                        ? (selfTimes[middle - 1] + selfTimes[middle]) / 2
+                        : selfTimes[middle];
                 }
             }
 
@@ -24,6 +36,7 @@ namespace Tsui.ProfilerInsight.Analysis
             {
                 FrameIndex = target.FrameIndex,
                 FrameMs = target.FrameMs,
+                EditorLoopMs = target.EditorLoopMs,
                 BaselineMs = baselineMs,
                 HasBaseline = hasBaseline,
                 GcAllocBytes = target.GcAllocBytes,

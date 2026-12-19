@@ -18,8 +18,8 @@ namespace Tsui.ProfilerInsight.Tests.Core
             data.RecordsChanged += () => changes++;
 
             source.RecordFrame(10, 12);
-            source.RecordFrame(11, 60);
-            source.RecordFrame(12, 80);
+            source.RecordFrame(11, 60, editorLoopMs: 120);
+            source.RecordFrame(12, 80, editorLoopMs: 20);
             session.ProcessPendingStutter();
             Assert.That(data.Records, Is.Empty);
             source.RecordFrame(13, 11);
@@ -35,7 +35,9 @@ namespace Tsui.ProfilerInsight.Tests.Core
             Assert.That(record.PeakFrame, Is.EqualTo(12));
             Assert.That(record.PeakDurationMs, Is.EqualTo(80));
             Assert.That(record.BaselineMs, Is.EqualTo(12));
-            Assert.That(data.GetAnalysis(record).HasBaseline, Is.True);
+            var analysis = data.GetAnalysis(record);
+            Assert.That(analysis.HasBaseline, Is.True);
+            Assert.That(analysis.EditorLoopMs, Is.EqualTo(20));
             Assert.That(changes, Is.EqualTo(1));
         }
 
@@ -83,7 +85,7 @@ namespace Tsui.ProfilerInsight.Tests.Core
         }
 
         [Test]
-        public void BaselineSelectionAndReferenceTakePrecedenceOverTheDetectionBaseline()
+        public void BaselineSelectionAndReferencesTakePrecedenceOverTheDetectionBaseline()
         {
             var source = new TestProfilerDataSource();
             var settings = new DetectionSettings { Mode = DetectionMode.Fixed, BaselineWindow = 2 };
@@ -91,9 +93,13 @@ namespace Tsui.ProfilerInsight.Tests.Core
             source.RecordFrame(0, 10);
             source.RecordFrame(1, 10);
             source.RecordFrame(2, 10);
-            source.ReadSnapshot(2).Roots = new[] { new SampleNode { Name = "PlayerLoop", SelfMs = 5 } };
+            source.ReadSnapshot(0).Roots = new[] { new SampleNode { Name = "PlayerLoop", SelfMs = 3 } };
+            source.ReadSnapshot(1).Roots = new[] { new SampleNode { Name = "PlayerLoop", SelfMs = 8 } };
+            source.ReadSnapshot(2).Roots = new[] { new SampleNode { Name = "PlayerLoop", SelfMs = 10 } };
             source.RecordFrame(3, 30);
+            source.ReadSnapshot(3).Roots = new[] { new SampleNode { Name = "PlayerLoop", SelfMs = 4 } };
             source.RecordFrame(4, 30);
+            source.ReadSnapshot(4).Roots = new[] { new SampleNode { Name = "PlayerLoop", SelfMs = 5 } };
             source.RecordFrame(5, 60);
             source.ReadSnapshot(5).Roots = new[] { new SampleNode { Name = "PlayerLoop", SelfMs = 25 } };
             source.RecordFrame(6, 10);
@@ -103,6 +109,21 @@ namespace Tsui.ProfilerInsight.Tests.Core
             var record = session.Data.Records.Single();
             Assert.That(record.BaselineMs, Is.EqualTo(10));
             Assert.That(session.Data.GetAnalysis(record).TopMarkers.Single().BaselineSelfMs, Is.EqualTo(5));
+        }
+
+        [Test]
+        public void ExcludedEditorLoopTimeDoesNotCreateAStutterRecord()
+        {
+            var source = new TestProfilerDataSource();
+            using var session = CreateSession(source);
+
+            source.RecordFrame(0, 15);
+            source.RecordFrame(1, 20, editorLoopMs: 120);
+            source.RecordFrame(2, 15);
+            session.ProcessPendingStutter();
+
+            Assert.That(session.Data.Records, Is.Empty);
+            Assert.That(source.SnapshotReads, Is.Zero);
         }
 
         [Test]

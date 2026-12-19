@@ -1,3 +1,5 @@
+using System;
+
 namespace Tsui.ProfilerInsight.Detection
 {
     internal readonly struct StutterSegment
@@ -23,8 +25,14 @@ namespace Tsui.ProfilerInsight.Detection
 
     internal sealed class StutterMerger
     {
+        private readonly int maxSegmentFrames;
         private StutterSegment pending;
         private bool hasPending;
+
+        public StutterMerger(int maxSegmentFrames = DetectionSettings.DefaultMaxSegmentFrames)
+        {
+            this.maxSegmentFrames = Math.Max(1, maxSegmentFrames);
+        }
 
         public bool Process(long frameIndex, double frameMs, bool isStutter, double baselineMs, bool hasBaseline,
             out StutterSegment completed)
@@ -47,6 +55,13 @@ namespace Tsui.ProfilerInsight.Detection
                 {
                     pending = new StutterSegment(frameIndex, frameIndex, frameIndex, frameMs, baselineMs, hasBaseline);
                     hasPending = true;
+                }
+
+                if (pending.EndFrame - pending.StartFrame + 1 >= maxSegmentFrames)
+                {
+                    completed = pending;
+                    hasPending = false;
+                    return true;
                 }
             }
 

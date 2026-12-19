@@ -9,7 +9,7 @@ namespace Tsui.ProfilerInsight.Profiler
         event Action Reset;
         long FirstFrameIndex { get; }
         long LastFrameIndex { get; }
-        bool TryReadFrameTime(long frameIndex, out double frameMs, out double frameStartMs);
+        bool TryReadFrameTime(long frameIndex, out FrameTiming timing);
         FrameSnapshot ReadSnapshot(long frameIndex);
     }
 }

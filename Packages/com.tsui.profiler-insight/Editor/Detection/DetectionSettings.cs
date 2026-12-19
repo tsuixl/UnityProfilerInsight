@@ -15,6 +15,7 @@ namespace Tsui.ProfilerInsight.Detection
         public const int DefaultTargetFrameRate = 60;
         public const int DefaultBaselineWindow = 120;
         public const int DefaultMinBaselineFrames = 30;
+        public const int DefaultMaxSegmentFrames = 300;
 
         public DetectionMode Mode { get; set; } = DefaultMode;
         public double FixedThresholdMs { get; set; } = DefaultFixedThresholdMs;
@@ -22,5 +23,6 @@ namespace Tsui.ProfilerInsight.Detection
         public int TargetFrameRate { get; set; } = DefaultTargetFrameRate;
         public int BaselineWindow { get; set; } = DefaultBaselineWindow;
         public int MinBaselineFrames { get; set; } = DefaultMinBaselineFrames;
+        public int MaxSegmentFrames { get; set; } = DefaultMaxSegmentFrames;
     }
 }

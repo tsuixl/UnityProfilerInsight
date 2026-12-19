@@ -10,7 +10,7 @@ namespace Tsui.ProfilerInsight.Profiler
         // UI Toolkit 构建和展开树时也会递归，限制深度以避免深度录制导致栈溢出。
         private const int MaxTreeDepth = 256;
 
-        public static FrameSnapshot Read(HierarchyFrameDataView view)
+        public static FrameSnapshot Read(HierarchyFrameDataView view, FrameTiming timing, int excludedRootMarkerId)
         {
             var rootId = view.GetRootItemID();
             if (rootId == HierarchyFrameDataView.invalidSampleId)
@@ -18,6 +18,8 @@ namespace Tsui.ProfilerInsight.Profiler
 
             var rootChildren = new List<int>();
             view.GetItemChildren(rootId, rootChildren);
+            if (excludedRootMarkerId != FrameDataView.invalidMarkerId)
+                rootChildren.RemoveAll(id => view.GetItemMarkerID(id) == excludedRootMarkerId);
 
             long gcAllocBytes = 0;
             foreach (var id in rootChildren)
@@ -29,8 +31,9 @@ namespace Tsui.ProfilerInsight.Profiler
             return new FrameSnapshot
             {
                 FrameIndex = view.frameIndex,
-                FrameMs = view.frameTimeMs,
-                FrameStartMs = view.frameStartTimeMs,
+                FrameMs = timing.FrameMs,
+                FrameStartMs = timing.FrameStartMs,
+                EditorLoopMs = timing.EditorLoopMs,
                 GcAllocBytes = gcAllocBytes,
                 Roots = roots,
                 IsTruncated = isTruncated

@@ -12,6 +12,7 @@
         <ui:Label name="frame-baseline" />
         <ui:Label name="frame-delta" />
         <ui:Label name="frame-gc" />
+        <ui:Label name="frame-editor-loop" />
         <ui:Label name="hierarchy-truncated" text="Hierarchy truncated" />
     </ui:VisualElement>
     <ui:TwoPaneSplitView name="evidence-view" class="insight-fill" fixed-pane-index="0" fixed-pane-initial-dimension="220" orientation="Vertical">
