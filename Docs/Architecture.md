@@ -15,9 +15,76 @@ Profiler 录制期间自动检测并记录卡顿。录制流程独立于 AI 分�
 - Analysis 汇总所选帧的数据
 - AI 接入按需分析
 - MCP 提供协议接入层
-- Storage 保存结果与配置
-- Settings 管理编辑器设置
+- Storage 以二进制格式读写会话与卡顿快照，导出报告
+- Settings 管理检测阈值等设置与本机凭据
 - UI 提供 Profiler 模块与详情视图
 - Resources 存放编辑器资源
 
 后续如需独立 MCP 服务端，放在仓库根目录下的 `Tools/MCPServer/`。
+
+## 数据存储
+
+### 存放位置
+
+- 所有录制产生的数据放在使用方工程目录内，默认 `<项目根>/ProfilerInsight/`，路径可在设置中修改。不写入用户目录。
+- 不放 `Library/`（删除 `Library/` 重导会丢历史记录），不放 `Assets/`（会被 Unity 导入并生成 `.meta`）。
+- 插件首次创建该目录时，自动在其中写入一个内容为 `*` 的 `.gitignore`，因为插件会安装到其他工程，不能依赖对方的忽略规则。
+
+目录结构：
+
+```text
+<项目根>/ProfilerInsight/
+├── .gitignore
+├── Sessions/
+│   └── {SessionId}/
+│       ├── session.pinsight      会话信息与卡顿事件索引
+│       └── {EventId}.pinsight    单次卡顿的帧快照与分析结果
+└── Reports/                      用户主动导出的 Markdown 报告
+```
+
+### 文件格式
+
+- 会话与快照使用自定义二进制格式，用 `BinaryWriter` / `BinaryReader` 读写，不引入第三方序列化库。
+- 文件头包含魔数和格式版本号；读到不支持的版本时给出提示并跳过，不抛出未处理异常。
+- Marker 名称存为字符串表，调用树节点只存索引。
+- 索引与快照分文件：列表只读 `session.pinsight`，选中某条记录时才读对应快照。
+- 写入时先写临时文件再改名，并在后台线程执行，不阻塞主线程。
+- 扩展名统一为 `.pinsight`，避开 `.data`、`.raw`、`.snap`（已被忽略规则排除，且与 Unity 自有格式重名）。
+- 提供“导出为 JSON”的调试入口，便于排查二进制内容。
+
+### 快照内容
+
+- 卡顿快照保存峰值帧主线程的完整调用树，而不是只保存排行前几项，这样原生 Profiler 缓冲被覆盖后历史记录仍可完整查看。
+- 节点数过多（例如 Deep Profile）时允许裁剪，合并耗时极小的节点，并在数据和界面上标记为已裁剪。
+
+### 不放在数据目录的内容
+
+| 内容 | 位置与原因 |
+|---|---|
+| 设置项（检测模式、阈值、基线窗口等） | 使用 Unity 标准文本格式，保存在工程的 `UserSettings/` 下，属于个人设置，不进版本库 |
+| API Key | 只保存在本机（`EditorPrefs` 或系统凭据），不写入工程目录，避免被误提交 |
+| 原生 Profiler 录制文件（`.data`） | 仅在用户主动保存时生成，位置由用户选择 |
+
+## 界面规范
+
+界面的视觉与交互须与 Unity 编辑器原生 Profiler 保持一致，不引入自有视觉风格。
+
+| 方面 | 约定 |
+|---|---|
+| 控件 | 只使用 UI Toolkit 内置控件：`Toolbar`、`ToolbarButton`、`ToolbarToggle`、`ToolbarMenu`、`TwoPaneSplitView`、`MultiColumnListView`、`MultiColumnTreeView`、`HelpBox` |
+| 颜色 | USS 不写死色值，全部引用 Unity 内置主题变量，深色与浅色主题自动跟随 |
+| 字体 | 使用编辑器默认字体与字号，不使用大标题和大号数字 |
+| 图标 | 使用编辑器内置图标，包内不自带图标资源 |
+| 视图切换 | 用工具栏内的 `ToolbarToggle` 或下拉菜单切换，方式与 CPU 模块切换 Timeline / Hierarchy 一致（Unity 2022.3 的 UI Toolkit 没有 `TabView`） |
+| 调用树 | 列名、单位和数字格式与原生 Hierarchy 一致：Total、Self、Calls、GC Alloc、Time ms、Self ms |
+| 强调 | “AI 分析”为普通工具栏按钮；严重程度只用小图标或文字颜色表示 |
+| 模块曲线 | 通过 `ProfilerModule` 的计数器声明，由 Unity 绘制 |
+
+- `Insight.uss` 只负责布局（间距、宽高），不定义视觉风格。
+- 界面文案默认英文，与原生 Profiler 一致，中文为可选语言；AI 报告的输出语言单独设置。
+
+## 耗时排行与调用树
+
+- 耗时排行按“相对正常帧基线的增量”排序，默认显示 10 行，可展开查看全部，默认行数可在设置中修改。10 行只是默认显示数量，不是数据上限。
+- 调用树始终展示完整数据，可按 Total、Self、Calls、GC Alloc 排序，不受排行行数限制。
+- 发送给 AI 的上下文单独设置条数上限以控制请求大小，与界面显示行数无关。
