@@ -36,12 +36,23 @@ namespace Tsui.ProfilerInsight.UI.Views
                 list.SetSelectionWithoutNotify(new[] { 0 });
         }
 
-        public void RefreshAndSelect(IReadOnlyList<CaptureRecord> records, CaptureRecord selected)
+        public void Refresh(IReadOnlyList<CaptureRecord> records)
         {
+            var selected = SelectedRecord;
+            var selectFirst = rows.Count == 0 || selected != null;
             rows.Clear();
             rows.AddRange(records);
-            RefreshRows(selected);
-            list.ScrollToItem(list.selectedIndex);
+            RefreshRows(selected, selectFirst);
+        }
+
+        public void Select(CaptureRecord record)
+        {
+            var index = rows.IndexOf(record);
+            if (index < 0)
+                return;
+
+            list.SetSelectionWithoutNotify(new[] { index });
+            list.ScrollToItem(index);
         }
 
         public void RefreshReport(CaptureRecord record)
@@ -51,7 +62,7 @@ namespace Tsui.ProfilerInsight.UI.Views
                 list.RefreshItem(index);
         }
 
-        private void RefreshRows(CaptureRecord selected)
+        private void RefreshRows(CaptureRecord selected, bool selectFirst = false)
         {
             var sortedColumns = list.sortedColumns.ToArray();
             rows.Sort((left, right) =>
@@ -68,8 +79,11 @@ namespace Tsui.ProfilerInsight.UI.Views
                 return left.Id.CompareTo(right.Id);
             });
 
-            if (selected != null)
-                list.SetSelectionWithoutNotify(new[] { rows.IndexOf(selected) });
+            var index = selected == null ? -1 : rows.IndexOf(selected);
+            if (index < 0 && selectFirst && rows.Count > 0)
+                index = 0;
+
+            list.SetSelectionWithoutNotify(index >= 0 ? new[] { index } : Array.Empty<int>());
             list.RefreshItems();
         }
 

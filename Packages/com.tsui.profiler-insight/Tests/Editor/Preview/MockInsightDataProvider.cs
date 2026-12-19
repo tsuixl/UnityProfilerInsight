@@ -4,19 +4,23 @@ using System.Linq;
 using Tsui.ProfilerInsight.Core;
 using Tsui.ProfilerInsight.Models;
 
-namespace Tsui.ProfilerInsight.Preview
+namespace Tsui.ProfilerInsight.Tests.Preview
 {
     internal sealed class MockInsightDataProvider : IInsightDataProvider
     {
         private const double BaselineMs = 16.2;
         private const double ReferenceFrameMs = 86.4;
 
-        private readonly List<CaptureRecord> records;
+        private readonly List<CaptureRecord> records = new List<CaptureRecord>();
+        private readonly Dictionary<CaptureRecord, FrameAnalysis> analyses = new Dictionary<CaptureRecord, FrameAnalysis>();
         private readonly Dictionary<CaptureRecord, AIAnalysisReport> reports = new Dictionary<CaptureRecord, AIAnalysisReport>();
 
-        public MockInsightDataProvider()
+        public MockInsightDataProvider(bool withSampleRecords = true)
         {
-            records = new List<CaptureRecord>
+            if (!withSampleRecords)
+                return;
+
+            records.AddRange(new[]
             {
                 CreateRecord(1, 12.1, 710, 710, 710, 54.8),
                 CreateRecord(2, 19.7, 1167, 1168, 1168, 69.3),
@@ -24,13 +28,28 @@ namespace Tsui.ProfilerInsight.Preview
                 CreateRecord(4, 28.9, 1685, 1685, 1685, 60.2),
                 CreateRecord(5, 33.4, 1941, 1943, 1942, ReferenceFrameMs),
                 CreateRecord(6, 34.6, 2010, 2011, 2010, 72.6)
-            };
+            });
 
             RequestAnalysis(records[4]);
         }
 
+        public event Action RecordsChanged;
         public IReadOnlyList<CaptureRecord> Records => records;
         public bool CanRequestAnalysis => true;
+        public Func<CaptureRecord, bool> FrameAvailability { get; set; } = _ => true;
+
+        public bool IsFrameAvailable(CaptureRecord record)
+        {
+            return FrameAvailability(record);
+        }
+
+        public CaptureRecord AddDetectedFrame(long frameIndex, double duration)
+        {
+            var record = CreateRecord(records.Count + 1, frameIndex / 60.0, frameIndex, frameIndex, frameIndex, duration);
+            records.Add(record);
+            RecordsChanged?.Invoke();
+            return record;
+        }
 
         public CaptureRecord CaptureFrame(long frameIndex)
         {
@@ -45,12 +64,19 @@ namespace Tsui.ProfilerInsight.Preview
             var manual = CreateRecord(records.Count + 1, frameIndex / 60.0, frameIndex, frameIndex, frameIndex,
                 duration, CaptureSource.Manual);
             records.Add(manual);
+            RecordsChanged?.Invoke();
             return manual;
         }
 
         public FrameAnalysis GetAnalysis(CaptureRecord record)
         {
-            return CreateAnalysis(record.PeakFrame, record.PeakDurationMs, record.BaselineMs);
+            if (!analyses.TryGetValue(record, out var analysis))
+            {
+                analysis = CreateAnalysis(record.PeakFrame, record.PeakDurationMs, record.BaselineMs);
+                analyses.Add(record, analysis);
+            }
+
+            return analysis;
         }
 
         public AIAnalysisReport GetReport(CaptureRecord record)
@@ -84,6 +110,7 @@ namespace Tsui.ProfilerInsight.Preview
 
             reports[record] = report;
             record.HasAIReport = true;
+            RecordsChanged?.Invoke();
 
             return report;
         }

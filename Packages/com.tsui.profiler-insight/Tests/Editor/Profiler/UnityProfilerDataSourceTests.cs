@@ -34,7 +34,7 @@ namespace Tsui.ProfilerInsight.Tests.Profiler
                 ProfilerDriver.enabled = false;
                 yield return null;
 
-                var source = new UnityProfilerDataSource();
+                using var source = new UnityProfilerDataSource();
                 var first = source.FirstFrameIndex;
                 var last = source.LastFrameIndex;
                 Assert.That(first, Is.GreaterThanOrEqualTo(0), "编辑器 Profiler 未录到任何帧。");

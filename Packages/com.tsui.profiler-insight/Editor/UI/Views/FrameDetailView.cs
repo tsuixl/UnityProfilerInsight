@@ -62,11 +62,7 @@ namespace Tsui.ProfilerInsight.UI.Views
             Element.Q<ToolbarSpacer>("markers-spacer").flex = true;
 
             SetGoToFrameAvailable(false);
-            goToFrame.clicked += () =>
-            {
-                if (frame != null)
-                    GoToFrameRequested?.Invoke(frame.FrameIndex);
-            };
+            goToFrame.clicked += GoToFrame;
             analyze.clicked += RequestAnalysis;
             toggleMarkers.clicked += ToggleMarkerCount;
             evidenceTab.RegisterValueChangedCallback(_ => ShowAnalysis(false));
@@ -83,8 +79,35 @@ namespace Tsui.ProfilerInsight.UI.Views
 
         public void Bind(CaptureRecord capture)
         {
+            Bind(capture, capture == null ? null : data.GetAnalysis(capture));
+        }
+
+        public void Refresh(CaptureRecord capture)
+        {
+            var analysis = capture == null ? null : data.GetAnalysis(capture);
+            if (record != capture || frame != analysis)
+                Bind(capture, analysis);
+            else
+                UpdateGoToFrameAvailability();
+        }
+
+        public void UpdateGoToFrameAvailability()
+        {
+            SetGoToFrameAvailable(record != null && data.IsFrameAvailable(record));
+        }
+
+        internal void GoToFrame()
+        {
+            UpdateGoToFrameAvailability();
+            if (goToFrame.enabledSelf)
+                GoToFrameRequested?.Invoke(record.PeakFrame);
+        }
+
+        private void Bind(CaptureRecord capture, FrameAnalysis analysis)
+        {
             record = capture;
-            frame = record == null ? null : data.GetAnalysis(record);
+            frame = analysis;
+            UpdateGoToFrameAvailability();
             analyze.SetEnabled(frame != null && data.CanRequestAnalysis);
             analyze.tooltip = data.CanRequestAnalysis ? string.Empty : "AI analysis is not available yet.";
             InsightViewLayout.SetVisible(hierarchyTruncated, frame?.IsTruncated == true);
@@ -115,7 +138,7 @@ namespace Tsui.ProfilerInsight.UI.Views
             ExpandHeaviestPath();
         }
 
-        public void SetGoToFrameAvailable(bool available)
+        private void SetGoToFrameAvailable(bool available)
         {
             goToFrame.SetEnabled(available);
             goToFrame.tooltip = available ? string.Empty : FrameUnavailableTooltip;

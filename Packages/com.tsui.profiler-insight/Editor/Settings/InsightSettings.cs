@@ -1,0 +1,46 @@
+using Tsui.ProfilerInsight.Core;
+using Tsui.ProfilerInsight.Detection;
+using UnityEditor;
+using UnityEngine;
+
+namespace Tsui.ProfilerInsight.Settings
+{
+    [FilePath("UserSettings/ProfilerInsightSettings.asset", FilePathAttribute.Location.ProjectFolder)]
+    internal sealed class InsightSettings : ScriptableSingleton<InsightSettings>
+    {
+        [SerializeField] private bool monitoringEnabled = true;
+        [SerializeField] private DetectionMode mode = DetectionSettings.DefaultMode;
+        [SerializeField] private float fixedThresholdMs = DetectionSettings.DefaultFixedThresholdMs;
+        [SerializeField] private float dynamicMultiplier = DetectionSettings.DefaultDynamicMultiplier;
+        [SerializeField] private int targetFrameRate = DetectionSettings.DefaultTargetFrameRate;
+        [SerializeField] private int baselineWindow = DetectionSettings.DefaultBaselineWindow;
+        [SerializeField] private int minBaselineFrames = DetectionSettings.DefaultMinBaselineFrames;
+        [SerializeField] private int maxRecords = ProfilerInsightDataProvider.DefaultMaxRecords;
+
+        public bool MonitoringEnabled
+        {
+            get => monitoringEnabled;
+            set => monitoringEnabled = value;
+        }
+
+        public int MaxRecords => maxRecords;
+
+        public DetectionSettings GetDetectionSettings()
+        {
+            return new DetectionSettings
+            {
+                Mode = mode,
+                FixedThresholdMs = fixedThresholdMs,
+                DynamicMultiplier = dynamicMultiplier,
+                TargetFrameRate = targetFrameRate,
+                BaselineWindow = baselineWindow,
+                MinBaselineFrames = minBaselineFrames
+            };
+        }
+
+        public void SaveChanges()
+        {
+            Save(saveAsText: true);
+        }
+    }
+}

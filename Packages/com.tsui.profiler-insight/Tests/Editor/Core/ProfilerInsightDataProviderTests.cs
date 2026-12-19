@@ -23,7 +23,7 @@ namespace Tsui.ProfilerInsight.Tests.Core
             var target = source.AddFrame(15, 30, 1125);
             target.GcAllocBytes = 2048;
             target.Roots = new[] { new SampleNode { Name = "PlayerLoop", SelfMs = 20 } };
-            var provider = new ProfilerInsightDataProvider(source);
+            using var provider = new ProfilerInsightDataProvider(source);
             Assert.That(provider.Records, Is.Empty);
 
             var record = provider.CaptureFrame(15);
@@ -48,7 +48,7 @@ namespace Tsui.ProfilerInsight.Tests.Core
         {
             var source = new TestProfilerDataSource();
             source.AddFrame(5, 17, 1000);
-            var provider = new ProfilerInsightDataProvider(source);
+            using var provider = new ProfilerInsightDataProvider(source);
 
             var record = provider.CaptureFrame(5);
 
@@ -59,7 +59,7 @@ namespace Tsui.ProfilerInsight.Tests.Core
         [Test]
         public void UnreadableFrameDoesNotAddRecord()
         {
-            var provider = new ProfilerInsightDataProvider(new TestProfilerDataSource());
+            using var provider = new ProfilerInsightDataProvider(new TestProfilerDataSource());
 
             Assert.That(provider.CaptureFrame(5), Is.Null);
             Assert.That(provider.Records, Is.Empty);
@@ -73,7 +73,7 @@ namespace Tsui.ProfilerInsight.Tests.Core
             for (var index = 0; index < 4; index++)
                 source.AddFrame(index, 15, 1000 + index * 15);
             source.AddFrame(10, 40, 1150);
-            var provider = new ProfilerInsightDataProvider(source);
+            using var provider = new ProfilerInsightDataProvider(source);
 
             var record = provider.CaptureFrame(10);
 
@@ -87,7 +87,7 @@ namespace Tsui.ProfilerInsight.Tests.Core
             var source = new TestProfilerDataSource();
             for (var index = 0; index <= 200; index++)
                 source.AddFrame(index, index + 1, 1000 + index * 15);
-            var provider = new ProfilerInsightDataProvider(source);
+            using var provider = new ProfilerInsightDataProvider(source);
 
             var record = provider.CaptureFrame(200);
 
@@ -101,7 +101,7 @@ namespace Tsui.ProfilerInsight.Tests.Core
             var source = new TestProfilerDataSource();
             var frame = source.AddFrame(3, 50, 1000);
             frame.Roots = new[] { new SampleNode { Name = "PlayerLoop", Calls = 1, SelfMs = 20 } };
-            var provider = new ProfilerInsightDataProvider(source);
+            using var provider = new ProfilerInsightDataProvider(source);
             var record = provider.CaptureFrame(3);
             var saved = provider.GetAnalysis(record);
 
@@ -109,6 +109,7 @@ namespace Tsui.ProfilerInsight.Tests.Core
             source.AddFrame(4, 20, 1250);
 
             Assert.That(source.ReadSnapshot(3), Is.Null);
+            Assert.That(provider.IsFrameAvailable(record), Is.False);
             Assert.That(provider.GetAnalysis(record), Is.SameAs(saved));
             Assert.That(saved.Roots.Single().Name, Is.EqualTo("PlayerLoop"));
             Assert.That(provider.CaptureFrame(4).TimeSeconds, Is.EqualTo(0.25));
@@ -119,8 +120,12 @@ namespace Tsui.ProfilerInsight.Tests.Core
     {
         private readonly SortedDictionary<long, FrameSnapshot> frames = new SortedDictionary<long, FrameSnapshot>();
 
+        public event Action<long> FrameRecorded;
+        public event Action Reset;
+
         public long FirstFrameIndex => frames.Count == 0 ? -1 : frames.Keys.First();
         public long LastFrameIndex => frames.Count == 0 ? -1 : frames.Keys.Last();
+        public int SnapshotReads { get; private set; }
 
         public FrameSnapshot AddFrame(long frameIndex, double frameMs, double frameStartMs)
         {
@@ -134,9 +139,21 @@ namespace Tsui.ProfilerInsight.Tests.Core
             frames.Remove(frameIndex);
         }
 
+        public void RecordFrame(long frameIndex, double frameMs, double frameStartMs = 0)
+        {
+            AddFrame(frameIndex, frameMs, frameStartMs);
+            FrameRecorded?.Invoke(frameIndex);
+        }
+
+        public void ClearFrames()
+        {
+            frames.Clear();
+            Reset?.Invoke();
+        }
+
         public bool TryReadFrameTime(long frameIndex, out double frameMs, out double frameStartMs)
         {
-            var frame = ReadSnapshot(frameIndex);
+            frames.TryGetValue(frameIndex, out var frame);
             frameMs = frame?.FrameMs ?? 0;
             frameStartMs = frame?.FrameStartMs ?? 0;
             return frame != null;
@@ -144,6 +161,7 @@ namespace Tsui.ProfilerInsight.Tests.Core
 
         public FrameSnapshot ReadSnapshot(long frameIndex)
         {
+            SnapshotReads++;
             return frames.TryGetValue(frameIndex, out var frame) ? frame : null;
         }
     }

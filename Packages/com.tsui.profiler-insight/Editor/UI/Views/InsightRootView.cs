@@ -8,7 +8,7 @@ using UnityEngine.UIElements;
 
 namespace Tsui.ProfilerInsight.UI.Views
 {
-    internal sealed class InsightRootView
+    internal sealed class InsightRootView : IDisposable
     {
         private const string AssetPath = "Packages/com.tsui.profiler-insight/Editor/UI/";
         internal const string MainLayoutPath = AssetPath + "Uxml/Insight.uxml";
@@ -16,17 +16,20 @@ namespace Tsui.ProfilerInsight.UI.Views
         internal const string StyleSheetPath = AssetPath + "Styles/Insight.uss";
 
         private readonly IInsightDataProvider data;
+        private readonly Func<bool> getMonitoringEnabled;
+        private readonly Action<bool> setMonitoringEnabled;
+        private readonly ToolbarToggle monitor;
         private readonly ToolbarButton analyzeSelectedFrame;
         private readonly Label sessionSummary;
         private readonly CaptureListView captureList;
         private readonly HelpBox noRecords;
         private long selectedFrame = -1;
-        private long firstAvailableFrame = -1;
-        private long lastAvailableFrame = -1;
 
-        public InsightRootView(IInsightDataProvider data)
+        public InsightRootView(IInsightDataProvider data, Func<bool> getMonitoringEnabled, Action<bool> setMonitoringEnabled)
         {
             this.data = data;
+            this.getMonitoringEnabled = getMonitoringEnabled;
+            this.setMonitoringEnabled = setMonitoringEnabled;
             var mainLayout = AssetDatabase.LoadAssetAtPath<VisualTreeAsset>(MainLayoutPath);
             var detailLayout = AssetDatabase.LoadAssetAtPath<VisualTreeAsset>(DetailLayoutPath);
             var styleSheet = AssetDatabase.LoadAssetAtPath<StyleSheet>(StyleSheetPath);
@@ -48,6 +51,9 @@ namespace Tsui.ProfilerInsight.UI.Views
             Element = mainLayout.Instantiate();
             Element.AddToClassList("insight-fill");
             Element.styleSheets.Add(styleSheet);
+            monitor = Element.Q<ToolbarToggle>("monitor");
+            monitor.SetValueWithoutNotify(getMonitoringEnabled());
+            monitor.RegisterValueChangedCallback(OnMonitoringChanged);
             analyzeSelectedFrame = Element.Q<ToolbarButton>("analyze-selected-frame");
             analyzeSelectedFrame.clicked += AnalyzeSelectedFrame;
             SetSelectedFrame(-1);
@@ -66,11 +72,18 @@ namespace Tsui.ProfilerInsight.UI.Views
             captureList.SelectionChanged += BindCapture;
             captureList.SelectFirst();
             BindCapture(captureList.SelectedRecord);
+            data.RecordsChanged += OnRecordsChanged;
         }
 
         public VisualElement Element { get; }
         internal FrameDetailView CaptureDetail { get; }
         public event Action<long> GoToFrameRequested;
+
+        public void Dispose()
+        {
+            data.RecordsChanged -= OnRecordsChanged;
+            monitor?.UnregisterValueChangedCallback(OnMonitoringChanged);
+        }
 
         public void SetSelectedFrame(long frameIndex)
         {
@@ -92,37 +105,40 @@ namespace Tsui.ProfilerInsight.UI.Views
             if (record == null)
                 return;
 
-            captureList.RefreshAndSelect(data.Records, record);
-            UpdateSessionSummary();
+            captureList.Select(record);
             BindCapture(record);
         }
 
-        public void SetAvailableFrames(long first, long last)
+        internal void RefreshControls()
         {
-            if (firstAvailableFrame == first && lastAvailableFrame == last)
-                return;
-
-            firstAvailableFrame = first;
-            lastAvailableFrame = last;
-            UpdateGoToFrame();
+            monitor.SetValueWithoutNotify(getMonitoringEnabled());
+            CaptureDetail.UpdateGoToFrameAvailability();
         }
 
-        public bool CanGoToFrame(long frameIndex)
+        private void OnMonitoringChanged(ChangeEvent<bool> change)
         {
-            return frameIndex >= 0 && frameIndex >= firstAvailableFrame && frameIndex <= lastAvailableFrame;
+            setMonitoringEnabled(change.newValue);
+        }
+
+        private void OnRecordsChanged()
+        {
+            captureList.Refresh(data.Records);
+            UpdateSessionSummary();
+            var record = captureList.SelectedRecord;
+            UpdateCaptureVisibility(record);
+            CaptureDetail.Refresh(record);
         }
 
         private void BindCapture(CaptureRecord record)
         {
-            InsightViewLayout.SetVisible(noRecords, data.Records.Count == 0);
-            InsightViewLayout.SetVisible(CaptureDetail.Element, record != null);
+            UpdateCaptureVisibility(record);
             CaptureDetail.Bind(record);
-            UpdateGoToFrame();
         }
 
-        private void UpdateGoToFrame()
+        private void UpdateCaptureVisibility(CaptureRecord record)
         {
-            CaptureDetail?.SetGoToFrameAvailable(CanGoToFrame(captureList.SelectedRecord?.PeakFrame ?? -1));
+            InsightViewLayout.SetVisible(noRecords, data.Records.Count == 0);
+            InsightViewLayout.SetVisible(CaptureDetail.Element, record != null);
         }
 
         private void UpdateSessionSummary()

@@ -2,8 +2,8 @@ using System.Linq;
 using NUnit.Framework;
 using Tsui.ProfilerInsight.Core;
 using Tsui.ProfilerInsight.Models;
-using Tsui.ProfilerInsight.Preview;
 using Tsui.ProfilerInsight.Tests.Core;
+using Tsui.ProfilerInsight.Tests.Preview;
 using Tsui.ProfilerInsight.UI.Views;
 using UnityEditor;
 using UnityEditor.UIElements;
@@ -24,8 +24,7 @@ namespace Tsui.ProfilerInsight.Tests.UI
             Assert.That(style, Is.Not.Null);
             Assert.That(main.importedWithErrors || detail.importedWithErrors || style.importedWithErrors, Is.False);
 
-            InsightRootView root = null;
-            Assert.DoesNotThrow(() => root = new InsightRootView(new MockInsightDataProvider()));
+            using var root = CreateRoot(new MockInsightDataProvider());
             Assert.That(root.Element, Is.Not.InstanceOf<HelpBox>());
             var columns = root.Element.Q<MultiColumnListView>("capture-list").columns;
             Assert.That(columns.Select(column => column.title),
@@ -40,7 +39,7 @@ namespace Tsui.ProfilerInsight.Tests.UI
         public void CaptureListBindsFirstRecordAndDetailsShowFullHierarchy()
         {
             var data = new MockInsightDataProvider();
-            var root = new InsightRootView(data);
+            using var root = CreateRoot(data);
             var captureList = root.Element.Q<MultiColumnListView>("capture-list");
             Assert.That(captureList.itemsSource.Count, Is.EqualTo(data.Records.Count));
             Assert.That(captureList.selectedItem, Is.SameAs(data.Records[0]));
@@ -65,7 +64,7 @@ namespace Tsui.ProfilerInsight.Tests.UI
         public void RequestingAnalysisShowsAndRemembersReport()
         {
             var data = new MockInsightDataProvider();
-            var root = new InsightRootView(data);
+            using var root = CreateRoot(data);
             var detail = root.CaptureDetail;
             var reportView = detail.Element.Q<ScrollView>("report-view");
             var record = data.Records[0];
@@ -97,7 +96,7 @@ namespace Tsui.ProfilerInsight.Tests.UI
         public void AnalyzeSelectedFrameButtonRequiresAProfilerSelection()
         {
             var data = new MockInsightDataProvider();
-            var root = new InsightRootView(data);
+            using var root = CreateRoot(data);
             var button = root.Element.Q<ToolbarButton>("analyze-selected-frame");
 
             Assert.That(button.text, Is.EqualTo("Analyze Selected Frame"));
@@ -118,7 +117,7 @@ namespace Tsui.ProfilerInsight.Tests.UI
         public void AnalyzingAnUnrecordedFrameAddsAndSelectsAManualRecord()
         {
             var data = new MockInsightDataProvider();
-            var root = new InsightRootView(data);
+            using var root = CreateRoot(data);
             var list = root.Element.Q<MultiColumnListView>("capture-list");
             list.sortColumnDescriptions.Add(new SortColumnDescription("duration", SortDirection.Ascending));
 
@@ -146,7 +145,7 @@ namespace Tsui.ProfilerInsight.Tests.UI
         public void AnalyzingTheSameManualFrameReselectsItAndReturnsToEvidence()
         {
             var data = new MockInsightDataProvider();
-            var root = new InsightRootView(data);
+            using var root = CreateRoot(data);
             var list = root.Element.Q<MultiColumnListView>("capture-list");
             root.SetSelectedFrame(2500);
             root.AnalyzeSelectedFrame();
@@ -169,7 +168,7 @@ namespace Tsui.ProfilerInsight.Tests.UI
         public void AnalyzingADetectedPeakFrameSelectsItsExistingRecord()
         {
             var data = new MockInsightDataProvider();
-            var root = new InsightRootView(data);
+            using var root = CreateRoot(data);
             var list = root.Element.Q<MultiColumnListView>("capture-list");
             var record = data.Records.Single(item => item.PeakFrame == 1942);
             var report = data.GetReport(record);
@@ -191,10 +190,12 @@ namespace Tsui.ProfilerInsight.Tests.UI
         {
             var source = new TestProfilerDataSource();
             source.AddFrame(5, 30, 1000).IsTruncated = true;
-            var root = new InsightRootView(new ProfilerInsightDataProvider(source));
+            using var data = new ProfilerInsightDataProvider(source);
+            using var root = CreateRoot(data);
             var help = root.Element.Q<HelpBox>("no-records");
 
-            Assert.That(help.text, Is.EqualTo("No records yet. Select a frame in the Profiler, then click Analyze Selected Frame."));
+            Assert.That(help.text, Is.EqualTo("No records yet. Stutters appear here while the Profiler is recording. " +
+                "You can also select a frame and click Analyze Selected Frame."));
             Assert.That(help.messageType, Is.EqualTo(HelpBoxMessageType.Info));
             Assert.That(help.style.display.value, Is.EqualTo(DisplayStyle.Flex));
             Assert.That(root.CaptureDetail.Element.style.display.value, Is.EqualTo(DisplayStyle.None));
@@ -217,9 +218,9 @@ namespace Tsui.ProfilerInsight.Tests.UI
         {
             var source = new TestProfilerDataSource();
             source.AddFrame(5, 30, 1000);
-            var data = new ProfilerInsightDataProvider(source);
+            using var data = new ProfilerInsightDataProvider(source);
             var record = data.CaptureFrame(5);
-            var root = new InsightRootView(data);
+            using var root = CreateRoot(data);
             var analyze = root.CaptureDetail.Element.Q<ToolbarButton>("analyze");
 
             Assert.That(analyze.enabledSelf, Is.False);
@@ -233,9 +234,9 @@ namespace Tsui.ProfilerInsight.Tests.UI
         {
             var source = new TestProfilerDataSource();
             source.AddFrame(5, 30, 1000);
-            var data = new ProfilerInsightDataProvider(source);
+            using var data = new ProfilerInsightDataProvider(source);
             var record = data.CaptureFrame(5);
-            var root = new InsightRootView(data);
+            using var root = CreateRoot(data);
             var list = root.Element.Q<MultiColumnListView>("capture-list");
 
             root.SetSelectedFrame(6);
@@ -245,6 +246,126 @@ namespace Tsui.ProfilerInsight.Tests.UI
             Assert.That(list.itemsSource.Count, Is.EqualTo(1));
             Assert.That(list.selectedItem, Is.SameAs(record));
             Assert.That(root.CaptureDetail.Element.Q<Label>("frame-number").text, Is.EqualTo("Frame 5"));
+        }
+
+        [Test]
+        public void LiveRecordsRefreshRowsAndSummaryWhilePreservingSelectionAndDetails()
+        {
+            var data = new MockInsightDataProvider();
+            using var root = CreateRoot(data);
+            var list = root.Element.Q<MultiColumnListView>("capture-list");
+            list.sortColumnDescriptions.Add(new SortColumnDescription("duration", SortDirection.Descending));
+            var selected = (CaptureRecord)list.selectedItem;
+            root.CaptureDetail.RequestAnalysis();
+
+            data.AddDetectedFrame(3000, 100);
+
+            Assert.That(list.itemsSource.Count, Is.EqualTo(7));
+            Assert.That(list.itemsSource.Cast<CaptureRecord>().Select(record => record.PeakDurationMs), Is.Ordered.Descending);
+            Assert.That(list.selectedItem, Is.SameAs(selected));
+            Assert.That(root.Element.Q<Label>("session-summary").text, Is.EqualTo("7 stutters"));
+            Assert.That(root.CaptureDetail.Element.Q<ToolbarToggle>("analysis-tab").value, Is.True);
+        }
+
+        [Test]
+        public void FirstLiveRecordIsSelectedAndHidesTheEmptyState()
+        {
+            var data = new MockInsightDataProvider(withSampleRecords: false);
+            using var root = CreateRoot(data);
+            var list = root.Element.Q<MultiColumnListView>("capture-list");
+            var help = root.Element.Q<HelpBox>("no-records");
+            Assert.That(list.itemsSource.Count, Is.Zero);
+            Assert.That(help.style.display.value, Is.EqualTo(DisplayStyle.Flex));
+
+            var first = data.AddDetectedFrame(50, 55);
+
+            Assert.That(list.selectedItem, Is.SameAs(first));
+            Assert.That(help.style.display.value, Is.EqualTo(DisplayStyle.None));
+            Assert.That(root.CaptureDetail.Element.Q<Label>("frame-number").text, Is.EqualTo("Frame 50"));
+            Assert.That(root.Element.Q<Label>("session-summary").text, Is.EqualTo("1 stutter"));
+        }
+
+        [Test]
+        public void DisposingTheRootStopsRecordRefreshes()
+        {
+            var data = new MockInsightDataProvider(withSampleRecords: false);
+            var root = CreateRoot(data);
+            root.Dispose();
+
+            data.AddDetectedFrame(50, 55);
+
+            Assert.That(root.Element.Q<MultiColumnListView>("capture-list").itemsSource.Count, Is.Zero);
+        }
+
+        [Test]
+        public void MonitorToggleReflectsTheInjectedValueAndInvokesTheSetter()
+        {
+            var enabled = false;
+            var changes = 0;
+            using var root = new InsightRootView(new MockInsightDataProvider(withSampleRecords: false), () => enabled,
+                value =>
+                {
+                    enabled = value;
+                    changes++;
+                });
+            var monitor = root.Element.Q<ToolbarToggle>("monitor");
+            Assert.That(monitor.value, Is.False);
+            Assert.That(monitor.text, Is.EqualTo("Monitor"));
+            Assert.That(monitor.tooltip, Is.EqualTo("Automatically record stutters while the Profiler is recording."));
+            Assert.That(changes, Is.Zero);
+
+            // BaseField 只有挂到面板后才派发值变化事件。
+            var window = UnityEngine.ScriptableObject.CreateInstance<EditorWindow>();
+            try
+            {
+                window.rootVisualElement.Add(root.Element);
+                window.Show();
+                Assert.That(monitor.panel, Is.Not.Null);
+                monitor.value = true;
+
+                Assert.That(enabled, Is.True);
+                Assert.That(changes, Is.EqualTo(1));
+
+                enabled = false;
+                root.RefreshControls();
+                Assert.That(monitor.value, Is.False);
+                Assert.That(changes, Is.EqualTo(1));
+            }
+            finally
+            {
+                window.Close();
+            }
+        }
+
+        [Test]
+        public void GoToFrameRefreshesAvailabilityAndRechecksOnClick()
+        {
+            var data = new MockInsightDataProvider();
+            var record = data.Records[0];
+            data.FrameAvailability = _ => false;
+            using var root = CreateRoot(data);
+            var goToFrame = root.CaptureDetail.Element.Q<ToolbarButton>("go-to-frame");
+            long? navigatedFrame = null;
+            root.GoToFrameRequested += frame => navigatedFrame = frame;
+            Assert.That(goToFrame.enabledSelf, Is.False);
+            Assert.That(goToFrame.tooltip, Is.EqualTo("This frame is no longer in the Profiler buffer."));
+
+            data.FrameAvailability = candidate => candidate == record;
+            root.RefreshControls();
+            Assert.That(goToFrame.enabledSelf, Is.True);
+            root.CaptureDetail.GoToFrame();
+            Assert.That(navigatedFrame, Is.EqualTo(record.PeakFrame));
+
+            navigatedFrame = null;
+            data.FrameAvailability = _ => false;
+            root.CaptureDetail.GoToFrame();
+            Assert.That(navigatedFrame, Is.Null);
+            Assert.That(goToFrame.enabledSelf, Is.False);
+        }
+
+        private static InsightRootView CreateRoot(IInsightDataProvider data)
+        {
+            return new InsightRootView(data, () => true, _ => { });
         }
     }
 }

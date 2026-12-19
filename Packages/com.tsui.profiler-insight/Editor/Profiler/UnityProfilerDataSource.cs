@@ -1,12 +1,23 @@
+using System;
 using Tsui.ProfilerInsight.Models;
 using UnityEditor.Profiling;
 using UnityEditorInternal;
 
 namespace Tsui.ProfilerInsight.Profiler
 {
-    internal sealed class UnityProfilerDataSource : IProfilerDataSource
+    internal sealed class UnityProfilerDataSource : IProfilerDataSource, IDisposable
     {
         private const int MainThreadIndex = 0;
+
+        public UnityProfilerDataSource()
+        {
+            ProfilerDriver.NewProfilerFrameRecorded += OnFrameRecorded;
+            ProfilerDriver.profileCleared += OnReset;
+            ProfilerDriver.profileLoaded += OnReset;
+        }
+
+        public event Action<long> FrameRecorded;
+        public event Action Reset;
 
         public long FirstFrameIndex => ProfilerDriver.firstFrameIndex;
         public long LastFrameIndex => ProfilerDriver.lastFrameIndex;
@@ -39,6 +50,23 @@ namespace Tsui.ProfilerInsight.Profiler
                 return null;
 
             return ProfilerFrameReader.Read(view);
+        }
+
+        public void Dispose()
+        {
+            ProfilerDriver.NewProfilerFrameRecorded -= OnFrameRecorded;
+            ProfilerDriver.profileCleared -= OnReset;
+            ProfilerDriver.profileLoaded -= OnReset;
+        }
+
+        private void OnFrameRecorded(int connectionId, int frameIndex)
+        {
+            FrameRecorded?.Invoke(frameIndex);
+        }
+
+        private void OnReset()
+        {
+            Reset?.Invoke();
         }
 
         private bool IsInBuffer(long frameIndex)

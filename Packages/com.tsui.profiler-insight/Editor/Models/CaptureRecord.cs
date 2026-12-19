@@ -9,6 +9,7 @@ namespace Tsui.ProfilerInsight.Models
     internal sealed class CaptureRecord
     {
         public int Id { get; set; }
+        public int SessionId { get; set; }
         public CaptureSource Source { get; set; }
         public double TimeSeconds { get; set; }
         public long StartFrame { get; set; }
