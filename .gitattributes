@@ -1,0 +1,19 @@
+* text=auto eol=lf
+
+*.cs text eol=lf diff=csharp
+*.md text eol=lf
+*.json text eol=lf
+*.asmdef text eol=lf
+*.meta text eol=lf
+
+*.unity merge=unityyamlmerge eol=lf
+*.prefab merge=unityyamlmerge eol=lf
+*.asset merge=unityyamlmerge eol=lf
+
+*.png binary
+*.jpg binary
+*.psd binary
+*.dll binary
+*.raw binary
+*.data binary
+*.snap binary

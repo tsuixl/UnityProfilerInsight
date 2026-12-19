@@ -1,0 +1,7 @@
+{
+  "name": "Tsui.ProfilerInsight.Editor",
+  "rootNamespace": "Tsui.ProfilerInsight",
+  "includePlatforms": [
+    "Editor"
+  ]
+}

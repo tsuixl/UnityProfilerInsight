@@ -1,0 +1,54 @@
+# Unity 临时目录
+/[Ll]ibrary/
+/[Tt]emp/
+/[Oo]bj/
+/[Ll]ogs/
+/[Uu]ser[Ss]ettings/
+/[Mm]emoryCaptures/
+/[Rr]ecordings/
+
+# 构建输出
+/[Bb]uild/
+/[Bb]uilds/
+*.apk
+*.aab
+*.unitypackage
+
+# IDE
+.vs/
+.vscode/
+.idea/
+.vsconfig
+*.csproj
+*.sln
+*.slnx
+*.suo
+*.user
+*.userprefs
+*.pidb
+*.booproj
+
+# 凭据与本地配置
+.env
+.env.*
+*.pem
+*.key
+*.pfx
+secrets.*
+credentials.*
+
+# 性能录制与内存快照
+*.raw
+*.data
+*.snap
+
+# AI 本地配置
+.claude/
+.cursor/
+.codex/
+.aider*
+CLAUDE.local.md
+
+# 系统文件
+.DS_Store
+Thumbs.db
