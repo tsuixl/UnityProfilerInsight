@@ -3,6 +3,7 @@ using System.Collections.Generic;
 using System.Linq;
 using Tsui.ProfilerInsight.Core;
 using Tsui.ProfilerInsight.Models;
+using Tsui.ProfilerInsight.Storage;
 
 namespace Tsui.ProfilerInsight.Tests.Preview
 {
@@ -10,8 +11,14 @@ namespace Tsui.ProfilerInsight.Tests.Preview
     {
         private const double BaselineMs = 16.2;
         private const double ReferenceFrameMs = 86.4;
+        private const string CurrentId = "20261220-120000";
+        private const string HistoryId = "20261219-120000";
 
         private readonly List<CaptureRecord> records = new List<CaptureRecord>();
+        private readonly CaptureRecord[] history =
+        {
+            CreateRecord(1, 5.5, 321, 322, 322, 65.5, sessionId: HistoryId)
+        };
         private readonly Dictionary<CaptureRecord, FrameAnalysis> analyses = new Dictionary<CaptureRecord, FrameAnalysis>();
         private readonly Dictionary<CaptureRecord, AIAnalysisReport> reports = new Dictionary<CaptureRecord, AIAnalysisReport>();
 
@@ -34,9 +41,24 @@ namespace Tsui.ProfilerInsight.Tests.Preview
         }
 
         public event Action RecordsChanged;
-        public IReadOnlyList<CaptureRecord> Records => records;
+        public IReadOnlyList<CaptureRecord> Records => ViewedSessionId == CurrentId ? (IReadOnlyList<CaptureRecord>)records : history;
+        public IReadOnlyList<SessionInfo> Sessions => new[]
+        {
+            new SessionInfo(CurrentId, new DateTime(2026, 12, 20, 12, 0, 0, DateTimeKind.Utc), records.Count, true),
+            new SessionInfo(HistoryId, new DateTime(2026, 12, 19, 12, 0, 0, DateTimeKind.Utc), history.Length, false)
+        };
+        public string ViewedSessionId { get; private set; } = CurrentId;
         public bool CanRequestAnalysis => true;
         public Func<CaptureRecord, bool> FrameAvailability { get; set; } = _ => true;
+        public bool SnapshotAvailable { get; set; } = true;
+
+        public void ViewSession(string sessionId)
+        {
+            if (sessionId == ViewedSessionId || (sessionId != CurrentId && sessionId != HistoryId))
+                return;
+            ViewedSessionId = sessionId;
+            RecordsChanged?.Invoke();
+        }
 
         public bool IsFrameAvailable(CaptureRecord record)
         {
@@ -56,6 +78,7 @@ namespace Tsui.ProfilerInsight.Tests.Preview
             if (frameIndex < 0)
                 throw new ArgumentOutOfRangeException(nameof(frameIndex));
 
+            ViewSession(CurrentId);
             var existing = records.FirstOrDefault(record => record.PeakFrame == frameIndex);
             if (existing != null)
                 return existing;
@@ -70,6 +93,8 @@ namespace Tsui.ProfilerInsight.Tests.Preview
 
         public FrameAnalysis GetAnalysis(CaptureRecord record)
         {
+            if (!SnapshotAvailable)
+                return null;
             if (!analyses.TryGetValue(record, out var analysis))
             {
                 analysis = CreateAnalysis(record.PeakFrame, record.PeakDurationMs, record.BaselineMs);
@@ -77,6 +102,12 @@ namespace Tsui.ProfilerInsight.Tests.Preview
             }
 
             return analysis;
+        }
+
+        public string ExportJson(CaptureRecord record)
+        {
+            var analysis = GetAnalysis(record);
+            return analysis == null ? null : InsightJsonExport.Format(record, analysis);
         }
 
         public AIAnalysisReport GetReport(CaptureRecord record)
@@ -116,11 +147,12 @@ namespace Tsui.ProfilerInsight.Tests.Preview
         }
 
         private static CaptureRecord CreateRecord(int id, double time, long start, long end, long peak, double duration,
-            CaptureSource source = CaptureSource.Detected)
+            CaptureSource source = CaptureSource.Detected, string sessionId = CurrentId)
         {
             return new CaptureRecord
             {
                 Id = id,
+                SessionId = sessionId,
                 Source = source,
                 TimeSeconds = time,
                 StartFrame = start,

@@ -23,6 +23,8 @@ namespace Tsui.ProfilerInsight.UI.Views
         private readonly ToolbarButton toggleMarkers;
         private readonly MultiColumnListView topMarkers;
         private readonly MultiColumnTreeView hierarchy;
+        private readonly VisualElement frameMetrics;
+        private readonly HelpBox snapshotUnavailable;
         private readonly VisualElement evidenceView;
         private readonly AIReportView reportView;
         private readonly Label frameNumber;
@@ -50,6 +52,8 @@ namespace Tsui.ProfilerInsight.UI.Views
             toggleMarkers = Element.Q<ToolbarButton>("toggle-markers");
             topMarkers = Element.Q<MultiColumnListView>("top-markers");
             hierarchy = Element.Q<MultiColumnTreeView>("hierarchy");
+            frameMetrics = Element.Q<VisualElement>("frame-metrics");
+            snapshotUnavailable = Element.Q<HelpBox>("snapshot-unavailable");
             evidenceView = Element.Q<TwoPaneSplitView>("evidence-view");
             reportView = new AIReportView(Element.Q<ScrollView>("report-view"));
             frameNumber = Element.Q<Label>("frame-number");
@@ -114,6 +118,10 @@ namespace Tsui.ProfilerInsight.UI.Views
             analyze.tooltip = data.CanRequestAnalysis ? string.Empty : "AI analysis is not available yet.";
             InsightViewLayout.SetVisible(hierarchyTruncated, frame?.IsTruncated == true);
             InsightViewLayout.SetVisible(frameEditorLoop, frame?.EditorLoopMs > 0);
+            InsightViewLayout.SetVisible(frameMetrics, frame != null);
+            InsightViewLayout.SetVisible(snapshotUnavailable, record != null && frame == null);
+            evidenceTab.SetEnabled(frame != null);
+            analysisTab.SetEnabled(frame != null);
             showAllMarkers = false;
             ShowAnalysis(false);
             reportView.Bind(record == null ? null : data.GetReport(record));
@@ -171,8 +179,8 @@ namespace Tsui.ProfilerInsight.UI.Views
         {
             evidenceTab.SetValueWithoutNotify(!showAnalysis);
             analysisTab.SetValueWithoutNotify(showAnalysis);
-            InsightViewLayout.SetVisible(evidenceView, !showAnalysis);
-            InsightViewLayout.SetVisible(reportView.Element, showAnalysis);
+            InsightViewLayout.SetVisible(evidenceView, frame != null && !showAnalysis);
+            InsightViewLayout.SetVisible(reportView.Element, frame != null && showAnalysis);
         }
 
         private void UpdateMarkerRows()

@@ -3,6 +3,7 @@ using System.Collections.Generic;
 using System.Diagnostics;
 using System.Linq;
 using NUnit.Framework;
+using Tsui.ProfilerInsight.Core;
 using Tsui.ProfilerInsight.Models;
 using Tsui.ProfilerInsight.Profiler;
 using UnityEditor.Profiling;
@@ -17,6 +18,18 @@ namespace Tsui.ProfilerInsight.Tests.Profiler
         private const int WaitTimeoutMs = 5000;
         // 帧时长和采样时长由不同的 Profiler 视图提供，允许时间换算与求和产生的微小误差。
         private const double TimingToleranceMs = 0.1;
+
+        [SetUp]
+        public void SuppressCurrentSession()
+        {
+            InsightSession.SuppressCurrentForTests = true;
+        }
+
+        [TearDown]
+        public void RestoreCurrentSession()
+        {
+            InsightSession.SuppressCurrentForTests = false;
+        }
 
         [UnityTest]
         public IEnumerator ReadsRecordedEditorFrame()

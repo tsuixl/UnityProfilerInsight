@@ -2,6 +2,7 @@
     <uie:Toolbar>
         <uie:ToolbarToggle name="monitor" text="Monitor" tooltip="Automatically record stutters while the Profiler is recording." />
         <uie:ToolbarButton name="analyze-selected-frame" text="Analyze Selected Frame" />
+        <uie:ToolbarMenu name="session-menu" text="Current Session" />
         <uie:ToolbarSpacer name="insight-spacer" />
         <ui:Label name="session-summary" class="insight-session-summary" />
         <uie:ToolbarButton name="settings" class="insight-settings" />

@@ -1,5 +1,8 @@
 using System;
+using System.Globalization;
+using System.IO;
 using System.Linq;
+using System.Text;
 using Tsui.ProfilerInsight.Core;
 using Tsui.ProfilerInsight.Models;
 using UnityEditor;
@@ -20,6 +23,7 @@ namespace Tsui.ProfilerInsight.UI.Views
         private readonly Action<bool> setMonitoringEnabled;
         private readonly ToolbarToggle monitor;
         private readonly ToolbarButton analyzeSelectedFrame;
+        private readonly ToolbarMenu sessionMenu;
         private readonly Label sessionSummary;
         private readonly CaptureListView captureList;
         private readonly HelpBox noRecords;
@@ -57,6 +61,8 @@ namespace Tsui.ProfilerInsight.UI.Views
             analyzeSelectedFrame = Element.Q<ToolbarButton>("analyze-selected-frame");
             analyzeSelectedFrame.clicked += AnalyzeSelectedFrame;
             SetSelectedFrame(-1);
+            sessionMenu = Element.Q<ToolbarMenu>("session-menu");
+            UpdateSessionMenu();
             Element.Q<ToolbarSpacer>("insight-spacer").flex = true;
             sessionSummary = Element.Q<Label>("session-summary");
             UpdateSessionSummary();
@@ -67,7 +73,7 @@ namespace Tsui.ProfilerInsight.UI.Views
             Element.Q<VisualElement>("capture-detail").Add(CaptureDetail.Element);
             CaptureDetail.GoToFrameRequested += index => GoToFrameRequested?.Invoke(index);
 
-            captureList = new CaptureListView(Element.Q<MultiColumnListView>("capture-list"), data.Records);
+            captureList = new CaptureListView(Element.Q<MultiColumnListView>("capture-list"), data.Records, ExportJson);
             CaptureDetail.AnalysisCompleted += captureList.RefreshReport;
             captureList.SelectionChanged += BindCapture;
             captureList.SelectFirst();
@@ -123,6 +129,7 @@ namespace Tsui.ProfilerInsight.UI.Views
         private void OnRecordsChanged()
         {
             captureList.Refresh(data.Records);
+            UpdateSessionMenu();
             UpdateSessionSummary();
             var record = captureList.SelectedRecord;
             UpdateCaptureVisibility(record);
@@ -147,6 +154,49 @@ namespace Tsui.ProfilerInsight.UI.Views
             var manual = data.Records.Count - stutters;
             var summary = stutters == 1 ? "1 stutter" : $"{stutters} stutters";
             sessionSummary.text = manual == 0 ? summary : $"{summary}, {manual} manual";
+        }
+
+        private void UpdateSessionMenu()
+        {
+            sessionMenu.menu.MenuItems().Clear();
+            foreach (var session in data.Sessions)
+            {
+                var name = session.IsCurrent ? "Current Session"
+                    : session.CreatedAtUtc.ToLocalTime().ToString("yyyy-MM-dd HH:mm:ss", CultureInfo.InvariantCulture);
+                var selected = session.Id == data.ViewedSessionId;
+                var lastSeparator = session.Id.LastIndexOf('-');
+                var suffix = !session.IsCurrent && lastSeparator > session.Id.IndexOf('-')
+                    ? $" [{session.Id.Substring(lastSeparator + 1)}]" : string.Empty;
+                sessionMenu.menu.AppendAction(FormattableString.Invariant($"{name}{suffix} ({session.RecordCount})"),
+                    _ => data.ViewSession(session.Id),
+                    selected ? DropdownMenuAction.Status.Checked : DropdownMenuAction.Status.Normal);
+                if (selected)
+                    sessionMenu.text = name;
+            }
+        }
+
+        private void ExportJson(CaptureRecord record)
+        {
+            var json = data.ExportJson(record);
+            if (json == null)
+            {
+                EditorUtility.DisplayDialog("Export as JSON", "This frame snapshot is missing or unreadable.", "OK");
+                return;
+            }
+
+            var name = FormattableString.Invariant($"{record.SessionId}-{record.Id}");
+            var path = EditorUtility.SaveFilePanel("Export as JSON", string.Empty, name, "json");
+            if (string.IsNullOrEmpty(path))
+                return;
+
+            try
+            {
+                File.WriteAllText(path, json, new UTF8Encoding(false));
+            }
+            catch (Exception error) when (error is IOException || error is UnauthorizedAccessException)
+            {
+                EditorUtility.DisplayDialog("Could Not Export JSON", error.Message, "OK");
+            }
         }
 
         private static void ConfigureSettingsButton(ToolbarButton button)

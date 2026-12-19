@@ -1,3 +1,4 @@
+using System.Globalization;
 using System.Linq;
 using NUnit.Framework;
 using Tsui.ProfilerInsight.Core;
@@ -33,6 +34,58 @@ namespace Tsui.ProfilerInsight.Tests.UI
                 Is.EqualTo(new[] { "Time", "Duration ms" }));
             Assert.That(root.Element.Query<MultiColumnTreeView>("hierarchy").ToList().Count, Is.EqualTo(1));
             Assert.That(root.Element.Q<Label>("session-summary").text, Is.EqualTo("6 stutters"));
+        }
+
+        [Test]
+        public void SessionMenuListsSessionsAndSwitchesTheRecordsAndDetails()
+        {
+            var data = new MockInsightDataProvider();
+            using var root = CreateRoot(data);
+            var menu = root.Element.Q<ToolbarMenu>("session-menu");
+            var list = root.Element.Q<MultiColumnListView>("capture-list");
+            var history = data.Sessions.Single(session => !session.IsCurrent);
+            var historyName = history.CreatedAtUtc.ToLocalTime().ToString("yyyy-MM-dd HH:mm:ss", CultureInfo.InvariantCulture);
+            menu.menu.PrepareForDisplay(null);
+            var actions = menu.menu.MenuItems().Cast<DropdownMenuAction>().ToArray();
+
+            Assert.That(menu.text, Is.EqualTo("Current Session"));
+            Assert.That(actions.Select(action => action.name), Is.EqualTo(new[] { "Current Session (6)", historyName + " (1)" }));
+            Assert.That(actions[0].status, Is.EqualTo(DropdownMenuAction.Status.Checked));
+
+            actions[1].Execute();
+
+            Assert.That(menu.text, Is.EqualTo(historyName));
+            Assert.That(list.itemsSource.Cast<CaptureRecord>(), Is.EqualTo(data.Records));
+            Assert.That(list.selectedItem, Is.SameAs(data.Records.Single()));
+            Assert.That(root.CaptureDetail.Element.Q<Label>("frame-number").text, Is.EqualTo("Frame 322"));
+            menu.menu.PrepareForDisplay(null);
+            var updated = menu.menu.MenuItems().Cast<DropdownMenuAction>().ToArray();
+            Assert.That(updated[1].status, Is.EqualTo(DropdownMenuAction.Status.Checked));
+
+            updated[0].Execute();
+            Assert.That(list.itemsSource.Count, Is.EqualTo(6));
+            Assert.That(menu.text, Is.EqualTo("Current Session"));
+        }
+
+        [Test]
+        public void MissingSnapshotShowsAHelpBoxAndHidesStaleMetrics()
+        {
+            var data = new MockInsightDataProvider();
+            using var root = CreateRoot(data);
+            var detail = root.CaptureDetail.Element;
+            var help = detail.Q<HelpBox>("snapshot-unavailable");
+            Assert.That(help.style.display.value, Is.EqualTo(DisplayStyle.None));
+
+            data.SnapshotAvailable = false;
+            root.CaptureDetail.Bind(data.Records[1]);
+            Assert.That(help.style.display.value, Is.EqualTo(DisplayStyle.Flex));
+            Assert.That(detail.Q<VisualElement>("frame-metrics").style.display.value, Is.EqualTo(DisplayStyle.None));
+            Assert.That(detail.Q<ToolbarButton>("go-to-frame").enabledSelf, Is.True);
+
+            data.SnapshotAvailable = true;
+            root.CaptureDetail.Bind(data.Records[0]);
+            Assert.That(help.style.display.value, Is.EqualTo(DisplayStyle.None));
+            Assert.That(detail.Q<VisualElement>("frame-metrics").style.display.value, Is.EqualTo(DisplayStyle.Flex));
         }
 
         [Test]

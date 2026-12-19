@@ -175,13 +175,15 @@ namespace Tsui.ProfilerInsight.Tests.Core
             session.ProcessPendingStutter();
 
             var newRecord = data.Records.Single(record => record.Source == CaptureSource.Detected);
-            Assert.That(data.Records.Count, Is.EqualTo(2));
+            Assert.That(data.Records.Single(), Is.SameAs(newRecord));
             Assert.That(newRecord.PeakFrame, Is.EqualTo(oldRecord.PeakFrame));
-            Assert.That(newRecord.SessionId, Is.EqualTo(oldRecord.SessionId + 1));
+            Assert.That(newRecord.SessionId, Is.Not.EqualTo(oldRecord.SessionId));
             Assert.That(newRecord.TimeSeconds, Is.EqualTo(0.5));
             Assert.That(data.IsFrameAvailable(newRecord), Is.True);
             Assert.That(data.IsFrameAvailable(oldRecord), Is.False);
             Assert.That(data.GetAnalysis(oldRecord), Is.Not.Null);
+            data.ViewSession(oldRecord.SessionId);
+            Assert.That(data.Records.Single(), Is.SameAs(oldRecord));
         }
 
         [Test]

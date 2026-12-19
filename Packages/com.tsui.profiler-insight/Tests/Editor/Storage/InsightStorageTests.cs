@@ -1,0 +1,350 @@
+using System;
+using System.Collections.Generic;
+using System.Globalization;
+using System.IO;
+using System.Linq;
+using NUnit.Framework;
+using Tsui.ProfilerInsight.Models;
+using Tsui.ProfilerInsight.Storage;
+using UnityEngine;
+
+namespace Tsui.ProfilerInsight.Tests.Storage
+{
+    internal sealed class InsightStorageTests
+    {
+        private const string SessionId = "20261219-123456";
+        private readonly List<string> warnings = new List<string>();
+        private string root;
+        private string sessionDirectory;
+
+        [SetUp]
+        public void SetUp()
+        {
+            root = Path.Combine(Path.GetTempPath(), "ProfilerInsight-" + Guid.NewGuid().ToString("N"));
+            sessionDirectory = Path.Combine(root, "Sessions", SessionId);
+            warnings.Clear();
+        }
+
+        [TearDown]
+        public void TearDown()
+        {
+            if (Directory.Exists(root))
+                Directory.Delete(root, recursive: true);
+        }
+
+        [Test]
+        public void IndexAndDeepSnapshotRoundTripThroughDisk()
+        {
+            const int depth = 256;
+            var session = CreateSession();
+            var record = session.Records.Single();
+            var frame = CreateAnalysis(depth);
+            using (var writer = new InsightStorage(root, warnings.Add))
+            {
+                writer.WriteSnapshot(record, frame);
+                writer.WriteSession(session);
+            }
+
+            using var reader = new InsightStorage(root, warnings.Add);
+            var restoredSession = reader.ReadSession(SessionId);
+            Assert.That(restoredSession, Is.Not.Null);
+            Assert.That(restoredSession.Id, Is.EqualTo(session.Id));
+            Assert.That(restoredSession.CreatedAtUtc, Is.EqualTo(session.CreatedAtUtc));
+            Assert.That(restoredSession.CreatedAtUtc.Kind, Is.EqualTo(DateTimeKind.Utc));
+            Assert.That(restoredSession.StartMs, Is.EqualTo(session.StartMs));
+            Assert.That(restoredSession.NextRecordId, Is.EqualTo(session.NextRecordId));
+            var restored = restoredSession.Records.Single();
+            Assert.That(restored.SessionId, Is.EqualTo(record.SessionId));
+            Assert.That(restored.Id, Is.EqualTo(record.Id));
+            Assert.That(restored.Source, Is.EqualTo(record.Source));
+            Assert.That(restored.TimeSeconds, Is.EqualTo(record.TimeSeconds));
+            Assert.That(restored.StartFrame, Is.EqualTo(record.StartFrame));
+            Assert.That(restored.EndFrame, Is.EqualTo(record.EndFrame));
+            Assert.That(restored.PeakFrame, Is.EqualTo(record.PeakFrame));
+            Assert.That(restored.FrameStartMs, Is.EqualTo(record.FrameStartMs));
+            Assert.That(restored.PeakDurationMs, Is.EqualTo(record.PeakDurationMs));
+            Assert.That(restored.BaselineMs, Is.EqualTo(record.BaselineMs));
+            Assert.That(restored.HasAIReport, Is.True);
+
+            var analysis = reader.ReadSnapshot(restored);
+            Assert.That(analysis, Is.Not.Null);
+            Assert.That(analysis.FrameIndex, Is.EqualTo(frame.FrameIndex));
+            Assert.That(analysis.FrameMs, Is.EqualTo(frame.FrameMs));
+            Assert.That(analysis.EditorLoopMs, Is.EqualTo(frame.EditorLoopMs));
+            Assert.That(analysis.BaselineMs, Is.EqualTo(frame.BaselineMs));
+            Assert.That(analysis.HasBaseline, Is.True);
+            Assert.That(analysis.GcAllocBytes, Is.EqualTo(frame.GcAllocBytes));
+            Assert.That(analysis.IsTruncated, Is.True);
+            var marker = analysis.TopMarkers.Single();
+            Assert.That(marker.Name, Is.EqualTo(frame.TopMarkers.Single().Name));
+            Assert.That(marker.SelfMs, Is.EqualTo(12.5));
+            Assert.That(marker.BaselineSelfMs, Is.EqualTo(2.25));
+            Assert.That(marker.Calls, Is.EqualTo(4));
+            var nodes = analysis.Roots;
+            for (var index = 1; index <= depth; index++)
+            {
+                var node = nodes.Single();
+                Assert.That(node.Name, Is.SameAs(marker.Name));
+                Assert.That(node.TotalMs, Is.EqualTo(index));
+                Assert.That(node.SelfMs, Is.EqualTo(0.25));
+                Assert.That(node.Calls, Is.EqualTo(3));
+                Assert.That(node.GcAllocBytes, Is.EqualTo(64));
+                nodes = node.Children;
+            }
+
+            Assert.That(nodes, Is.Empty);
+            Assert.That(warnings, Is.Empty);
+        }
+
+        [TestCase("magic")]
+        [TestCase("version")]
+        [TestCase("truncated")]
+        [TestCase("count")]
+        public void InvalidFilesAreSkippedWithOneWarningPerRead(string corruption)
+        {
+            using var storage = new InsightStorage(root, warnings.Add);
+            var session = CreateSession();
+            var record = session.Records.Single();
+            storage.WriteSnapshot(record, CreateAnalysis(1));
+            storage.WriteSession(session);
+            storage.Flush();
+            var indexPath = Path.Combine(sessionDirectory, "session.pinsight");
+            var snapshotPath = Path.Combine(sessionDirectory, "7.pinsight");
+            Corrupt(indexPath, corruption, 6);
+            Corrupt(snapshotPath, corruption, 48);
+
+            Assert.That(storage.ReadSession(SessionId), Is.Null);
+            Assert.That(storage.ReadSnapshot(record), Is.Null);
+            Assert.That(warnings.Count, Is.EqualTo(2));
+        }
+
+        [Test]
+        public void SnapshotWithOverdeepTreeIsRejected()
+        {
+            using var storage = new InsightStorage(root, warnings.Add);
+            var record = CreateSession().Records.Single();
+            storage.WriteSnapshot(record, CreateAnalysis(256));
+            storage.Flush();
+            var path = Path.Combine(sessionDirectory, "7.pinsight");
+            var bytes = File.ReadAllBytes(path);
+            const int leafBytes = 36;
+            using (var file = new BinaryWriter(File.Open(path, FileMode.Open, FileAccess.Write)))
+            {
+                file.BaseStream.Position = bytes.Length - sizeof(int);
+                file.Write(1);
+                file.Write(bytes, bytes.Length - leafBytes, leafBytes);
+            }
+
+            Assert.That(storage.ReadSnapshot(record), Is.Null);
+            Assert.That(warnings.Single(), Does.Contain("too deep"));
+        }
+
+        [Test]
+        public void FirstWriteCreatesDataDirectoryAndIgnoreFile()
+        {
+            using var storage = new InsightStorage(root, warnings.Add);
+            var empty = new SessionIndex(SessionId, DateTime.UtcNow);
+            storage.WriteSession(empty);
+            storage.Flush();
+            Assert.That(Directory.Exists(root), Is.False);
+
+            var session = CreateSession();
+            session.StartMs = null;
+            storage.WriteSession(session);
+            var record = session.Records.Single();
+            storage.WriteSnapshot(record, CreateAnalysis(1));
+            storage.Flush();
+
+            Assert.That(storage.ReadSession(SessionId).StartMs, Is.Null);
+            Assert.That(File.ReadAllText(Path.Combine(root, ".gitignore")), Is.EqualTo("*"));
+            Assert.That(Directory.GetFiles(sessionDirectory).Select(Path.GetFileName),
+                Is.EquivalentTo(new[] { "session.pinsight", "7.pinsight" }));
+            Assert.That(warnings, Is.Empty);
+        }
+
+        [Test]
+        public void LatestQueuedWriteIsReadableBeforeFlushAndWinsOnDisk()
+        {
+            using var storage = new InsightStorage(root, warnings.Add);
+            var session = CreateSession();
+            var record = session.Records.Single();
+            var frame = CreateAnalysis(1);
+            storage.WriteSession(session);
+            storage.WriteSnapshot(record, frame);
+            frame.FrameMs = 98.5;
+            storage.WriteSnapshot(record, frame);
+            session.NextRecordId = 10;
+            storage.WriteSession(session);
+            frame.FrameMs = 99;
+            session.NextRecordId = 11;
+
+            Assert.That(storage.GetSessionIds(), Does.Contain(SessionId));
+            Assert.That(storage.ReadSnapshot(record).FrameMs, Is.EqualTo(98.5));
+            Assert.That(storage.ReadSession(SessionId).NextRecordId, Is.EqualTo(10));
+            storage.Flush();
+            Assert.That(storage.ReadSnapshot(record).FrameMs, Is.EqualTo(98.5));
+            Assert.That(storage.ReadSession(SessionId).NextRecordId, Is.EqualTo(10));
+            Assert.That(Directory.GetFiles(root, "*.tmp", SearchOption.AllDirectories), Is.Empty);
+            Assert.That(warnings, Is.Empty);
+        }
+
+        [Test]
+        public void WriteFailureWarnsAndFlushCompletes()
+        {
+            Directory.CreateDirectory(root);
+            var notDirectory = Path.Combine(root, "blocked");
+            File.WriteAllText(notDirectory, "file");
+            using var storage = new InsightStorage(notDirectory, warnings.Add);
+            storage.WriteSession(CreateSession());
+            storage.Flush();
+
+            Assert.That(warnings.Count, Is.EqualTo(1));
+            Assert.That(File.ReadAllText(notDirectory), Is.EqualTo("file"));
+        }
+
+        [Test]
+        public void JsonExportEscapesNamesAndKeepsNumbersInvariant()
+        {
+            var record = CreateSession().Records.Single();
+            var frame = CreateAnalysis(2);
+            var originalCulture = CultureInfo.CurrentCulture;
+            string json;
+            try
+            {
+                CultureInfo.CurrentCulture = CultureInfo.GetCultureInfo("fr-FR");
+                json = InsightJsonExport.Format(record, frame);
+            }
+            finally
+            {
+                CultureInfo.CurrentCulture = originalCulture;
+            }
+
+            var parsed = JsonUtility.FromJson<ExportedCapture>(json);
+            Assert.That(parsed.record.id, Is.EqualTo(record.Id));
+            Assert.That(parsed.record.sessionId, Is.EqualTo(record.SessionId));
+            Assert.That(parsed.record.frameStartMs, Is.EqualTo(record.FrameStartMs));
+            Assert.That(parsed.analysis.frameMs, Is.EqualTo(frame.FrameMs));
+            Assert.That(parsed.analysis.topMarkers.Single().name, Is.EqualTo(frame.TopMarkers.Single().Name));
+            Assert.That(parsed.analysis.topMarkers.Single().selfMs, Is.EqualTo(12.5));
+            Assert.That(parsed.analysis.roots.Single().children.Single().name, Is.EqualTo(frame.Roots.Single().Name));
+        }
+
+        private static SessionIndex CreateSession()
+        {
+            var session = new SessionIndex(SessionId, new DateTime(2026, 12, 19, 4, 34, 56, DateTimeKind.Utc))
+            {
+                StartMs = 1000.25,
+                NextRecordId = 8
+            };
+            session.Records.Add(new CaptureRecord
+            {
+                Id = 7,
+                SessionId = SessionId,
+                TimeSeconds = 0.125,
+                Source = CaptureSource.Manual,
+                StartFrame = 1,
+                EndFrame = 4,
+                PeakFrame = 3,
+                FrameStartMs = 1125.25,
+                PeakDurationMs = 64.25,
+                BaselineMs = 16.25,
+                HasAIReport = true
+            });
+            return session;
+        }
+
+        private static FrameAnalysis CreateAnalysis(int depth)
+        {
+            const string name = "Marker \"quoted\" \\ \n \u0001 中 \U0001F680";
+            var roots = Array.Empty<SampleNode>();
+            for (var index = depth; index > 0; index--)
+            {
+                roots = new[]
+                {
+                    new SampleNode { Name = name, TotalMs = index, SelfMs = 0.25, Calls = 3, GcAllocBytes = 64, Children = roots }
+                };
+            }
+
+            return new FrameAnalysis
+            {
+                FrameIndex = 3,
+                FrameMs = 64.25,
+                EditorLoopMs = 9.25,
+                HasBaseline = true,
+                BaselineMs = 16.25,
+                GcAllocBytes = 2048,
+                IsTruncated = true,
+                TopMarkers = new[] { new MarkerDelta { Name = name, SelfMs = 12.5, BaselineSelfMs = 2.25, Calls = 4 } },
+                Roots = roots
+            };
+        }
+
+        private static void Corrupt(string path, string corruption, int countOffset)
+        {
+            var bytes = File.ReadAllBytes(path);
+            switch (corruption)
+            {
+                case "magic":
+                    bytes[0] = 0;
+                    break;
+                case "version":
+                    bytes[5] = 255;
+                    break;
+                case "truncated":
+                    Array.Resize(ref bytes, bytes.Length - 1);
+                    break;
+                case "count":
+                    bytes[countOffset] = 0xff;
+                    bytes[countOffset + 1] = 0xff;
+                    bytes[countOffset + 2] = 0xff;
+                    bytes[countOffset + 3] = 0x7f;
+                    break;
+            }
+
+            File.WriteAllBytes(path, bytes);
+        }
+
+        [Serializable]
+        private sealed class ExportedCapture
+        {
+            public ExportedRecord record = null;
+            public ExportedAnalysis analysis = null;
+        }
+
+        [Serializable]
+        private sealed class ExportedRecord
+        {
+            public int id = 0;
+            public string sessionId = null;
+            public double frameStartMs = 0;
+        }
+
+        [Serializable]
+        private sealed class ExportedAnalysis
+        {
+            public double frameMs = 0;
+            public ExportedMarker[] topMarkers = null;
+            public ExportedNode[] roots = null;
+        }
+
+        [Serializable]
+        private sealed class ExportedMarker
+        {
+            public string name = null;
+            public double selfMs = 0;
+        }
+
+        [Serializable]
+        private sealed class ExportedNode
+        {
+            public string name = null;
+            public ExportedChild[] children = null;
+        }
+
+        [Serializable]
+        private sealed class ExportedChild
+        {
+            public string name = null;
+        }
+    }
+}

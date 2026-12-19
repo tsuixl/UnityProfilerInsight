@@ -12,19 +12,30 @@ namespace Tsui.ProfilerInsight.UI.Views
         private readonly MultiColumnListView list;
         private readonly List<CaptureRecord> rows;
 
-        public CaptureListView(MultiColumnListView list, IReadOnlyList<CaptureRecord> records)
+        public CaptureListView(MultiColumnListView list, IReadOnlyList<CaptureRecord> records, Action<CaptureRecord> exportJson)
         {
             this.list = list;
             rows = records.ToList();
-            InsightViewLayout.BindCell(list.columns["time"], index => FormatTime(rows[index].TimeSeconds), true);
-            InsightViewLayout.BindCell(list.columns["frame"], index => rows[index].PeakFrame.ToString(CultureInfo.InvariantCulture), true);
-            InsightViewLayout.BindCell(list.columns["duration"], index => InsightViewLayout.Milliseconds(rows[index].PeakDurationMs), true);
-            InsightViewLayout.BindCell(list.columns["frames"], index => rows[index].FrameCount.ToString(CultureInfo.InvariantCulture), true);
-            InsightViewLayout.BindCell(list.columns["source"], index => rows[index].Source == CaptureSource.Manual ? "Manual" : "Auto");
-            InsightViewLayout.BindCell(list.columns["ai"], index => rows[index].HasAIReport ? "Done" : string.Empty);
+            BindCell("time", record => FormatTime(record.TimeSeconds), true);
+            BindCell("frame", record => record.PeakFrame.ToString(CultureInfo.InvariantCulture), true);
+            BindCell("duration", record => InsightViewLayout.Milliseconds(record.PeakDurationMs), true);
+            BindCell("frames", record => record.FrameCount.ToString(CultureInfo.InvariantCulture), true);
+            BindCell("source", record => record.Source == CaptureSource.Manual ? "Manual" : "Auto");
+            BindCell("ai", record => record.HasAIReport ? "Done" : string.Empty);
             list.itemsSource = rows;
             list.selectionChanged += _ => SelectionChanged?.Invoke(SelectedRecord);
             list.columnSortingChanged += () => RefreshRows(SelectedRecord);
+            list.AddManipulator(new ContextualMenuManipulator(evt =>
+            {
+                for (var element = evt.target as VisualElement; element != null && element != list; element = element.parent)
+                {
+                    if (element.userData is CaptureRecord record)
+                    {
+                        evt.menu.AppendAction("Export as JSON...", _ => exportJson(record));
+                        break;
+                    }
+                }
+            }));
         }
 
         public CaptureRecord SelectedRecord => list.selectedItem as CaptureRecord;
@@ -60,6 +71,19 @@ namespace Tsui.ProfilerInsight.UI.Views
             var index = rows.IndexOf(record);
             if (index >= 0)
                 list.RefreshItem(index);
+        }
+
+        private void BindCell(string name, Func<CaptureRecord, string> format, bool number = false)
+        {
+            var column = list.columns[name];
+            InsightViewLayout.BindCell(column, index => format(rows[index]), number);
+            var bindText = column.bindCell;
+            column.bindCell = (cell, index) =>
+            {
+                bindText(cell, index);
+                cell.userData = rows[index];
+            };
+            column.unbindCell = (cell, _) => cell.userData = null;
         }
 
         private void RefreshRows(CaptureRecord selected, bool selectFirst = false)

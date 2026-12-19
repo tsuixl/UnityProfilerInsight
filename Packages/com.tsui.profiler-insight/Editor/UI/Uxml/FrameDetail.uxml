@@ -6,7 +6,7 @@
         <uie:ToolbarButton name="go-to-frame" text="Go to Frame" />
         <uie:ToolbarButton name="analyze" text="Analyze with AI" />
     </uie:Toolbar>
-    <ui:VisualElement class="insight-metrics">
+    <ui:VisualElement name="frame-metrics" class="insight-metrics">
         <ui:Label name="frame-number" />
         <ui:Label name="frame-duration" />
         <ui:Label name="frame-baseline" />
@@ -15,6 +15,7 @@
         <ui:Label name="frame-editor-loop" />
         <ui:Label name="hierarchy-truncated" text="Hierarchy truncated" />
     </ui:VisualElement>
+    <ui:HelpBox name="snapshot-unavailable" message-type="Warning" text="This frame snapshot is missing or unreadable." />
     <ui:TwoPaneSplitView name="evidence-view" class="insight-fill" fixed-pane-index="0" fixed-pane-initial-dimension="220" orientation="Vertical">
         <ui:VisualElement class="insight-evidence-pane">
             <uie:Toolbar>

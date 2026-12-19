@@ -8,6 +8,7 @@ namespace Tsui.ProfilerInsight.Settings
     [FilePath("UserSettings/ProfilerInsightSettings.asset", FilePathAttribute.Location.ProjectFolder)]
     internal sealed class InsightSettings : ScriptableSingleton<InsightSettings>
     {
+        private const string DefaultDataDirectory = "ProfilerInsight";
         [SerializeField] private bool monitoringEnabled = true;
         [SerializeField] private DetectionMode mode = DetectionSettings.DefaultMode;
         [SerializeField] private float fixedThresholdMs = DetectionSettings.DefaultFixedThresholdMs;
@@ -17,6 +18,8 @@ namespace Tsui.ProfilerInsight.Settings
         [SerializeField] private int minBaselineFrames = DetectionSettings.DefaultMinBaselineFrames;
         [SerializeField] private int maxSegmentFrames = DetectionSettings.DefaultMaxSegmentFrames;
         [SerializeField] private int maxRecords = ProfilerInsightDataProvider.DefaultMaxRecords;
+        [SerializeField] private int maxSessions = ProfilerInsightDataProvider.DefaultMaxSessions;
+        [SerializeField] private string dataDirectory = DefaultDataDirectory;
 
         public bool MonitoringEnabled
         {
@@ -25,6 +28,8 @@ namespace Tsui.ProfilerInsight.Settings
         }
 
         public int MaxRecords => maxRecords;
+        public int MaxSessions => maxSessions;
+        public string DataDirectory => string.IsNullOrWhiteSpace(dataDirectory) ? DefaultDataDirectory : dataDirectory;
 
         public DetectionSettings GetDetectionSettings()
         {
