@@ -16,6 +16,8 @@
                 <ui:Column name="ai" title="AI" width="42px" min-width="38px" sortable="false" />
             </ui:Columns>
         </ui:MultiColumnListView>
-        <ui:VisualElement name="capture-detail" class="insight-detail-pane" />
+        <ui:VisualElement name="capture-detail" class="insight-detail-pane">
+            <ui:HelpBox name="no-records" message-type="Info" text="No records yet. Select a frame in the Profiler, then click Analyze Selected Frame." />
+        </ui:VisualElement>
     </ui:TwoPaneSplitView>
 </ui:UXML>

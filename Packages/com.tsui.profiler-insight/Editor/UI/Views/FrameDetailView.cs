@@ -30,6 +30,7 @@ namespace Tsui.ProfilerInsight.UI.Views
         private readonly Label frameBaseline;
         private readonly Label frameDelta;
         private readonly Label frameGc;
+        private readonly Label hierarchyTruncated;
 
         private CaptureRecord record;
         private FrameAnalysis frame;
@@ -55,6 +56,7 @@ namespace Tsui.ProfilerInsight.UI.Views
             frameBaseline = Element.Q<Label>("frame-baseline");
             frameDelta = Element.Q<Label>("frame-delta");
             frameGc = Element.Q<Label>("frame-gc");
+            hierarchyTruncated = Element.Q<Label>("hierarchy-truncated");
             frameNumber.style.unityFontStyleAndWeight = FontStyle.Bold;
             Element.Q<ToolbarSpacer>("detail-spacer").flex = true;
             Element.Q<ToolbarSpacer>("markers-spacer").flex = true;
@@ -83,7 +85,9 @@ namespace Tsui.ProfilerInsight.UI.Views
         {
             record = capture;
             frame = record == null ? null : data.GetAnalysis(record);
-            analyze.SetEnabled(frame != null);
+            analyze.SetEnabled(frame != null && data.CanRequestAnalysis);
+            analyze.tooltip = data.CanRequestAnalysis ? string.Empty : "AI analysis is not available yet.";
+            InsightViewLayout.SetVisible(hierarchyTruncated, frame?.IsTruncated == true);
             showAllMarkers = false;
             ShowAnalysis(false);
             reportView.Bind(record == null ? null : data.GetReport(record));
@@ -99,8 +103,10 @@ namespace Tsui.ProfilerInsight.UI.Views
 
             frameNumber.text = FormattableString.Invariant($"Frame {frame.FrameIndex}");
             frameDuration.text = $"CPU {InsightViewLayout.Milliseconds(frame.FrameMs)} ms";
-            frameBaseline.text = $"Baseline {InsightViewLayout.Milliseconds(frame.BaselineMs)} ms";
-            frameDelta.text = $"Delta {InsightViewLayout.SignedMilliseconds(frame.FrameMs - frame.BaselineMs)} ms";
+            frameBaseline.text = frame.HasBaseline ? $"Baseline {InsightViewLayout.Milliseconds(frame.BaselineMs)} ms" : "Baseline -";
+            frameDelta.text = frame.HasBaseline
+                ? $"Delta {InsightViewLayout.SignedMilliseconds(frame.FrameMs - frame.BaselineMs)} ms"
+                : "Delta -";
             frameGc.text = $"GC Alloc {InsightViewLayout.Bytes(frame.GcAllocBytes)}";
 
             var nextId = 0;
@@ -117,7 +123,7 @@ namespace Tsui.ProfilerInsight.UI.Views
 
         internal void RequestAnalysis()
         {
-            if (record == null)
+            if (record == null || frame == null || !data.CanRequestAnalysis)
                 return;
 
             var report = data.RequestAnalysis(record);

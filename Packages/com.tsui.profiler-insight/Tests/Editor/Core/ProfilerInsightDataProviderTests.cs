@@ -1,0 +1,150 @@
+using System;
+using System.Collections.Generic;
+using System.Linq;
+using NUnit.Framework;
+using Tsui.ProfilerInsight.Core;
+using Tsui.ProfilerInsight.Models;
+using Tsui.ProfilerInsight.Profiler;
+
+namespace Tsui.ProfilerInsight.Tests.Core
+{
+    internal sealed class ProfilerInsightDataProviderTests
+    {
+        [Test]
+        public void CaptureAddsManualRecordWithFrameDataAndBaseline()
+        {
+            var source = new TestProfilerDataSource();
+            for (var index = 10; index < 15; index++)
+            {
+                var earlier = source.AddFrame(index, index, 1000 + (index - 10) * 20);
+                earlier.Roots = new[] { new SampleNode { Name = "PlayerLoop", SelfMs = index } };
+            }
+
+            var target = source.AddFrame(15, 30, 1125);
+            target.GcAllocBytes = 2048;
+            target.Roots = new[] { new SampleNode { Name = "PlayerLoop", SelfMs = 20 } };
+            var provider = new ProfilerInsightDataProvider(source);
+            Assert.That(provider.Records, Is.Empty);
+
+            var record = provider.CaptureFrame(15);
+
+            Assert.That(provider.Records.Single(), Is.SameAs(record));
+            Assert.That(record.Source, Is.EqualTo(CaptureSource.Manual));
+            Assert.That(record.StartFrame, Is.EqualTo(15));
+            Assert.That(record.EndFrame, Is.EqualTo(15));
+            Assert.That(record.PeakFrame, Is.EqualTo(15));
+            Assert.That(record.PeakDurationMs, Is.EqualTo(30));
+            Assert.That(record.BaselineMs, Is.EqualTo(12));
+            Assert.That(record.TimeSeconds, Is.EqualTo(0.125));
+            var analysis = provider.GetAnalysis(record);
+            Assert.That(analysis.HasBaseline, Is.True);
+            Assert.That(analysis.FrameMs, Is.EqualTo(30));
+            Assert.That(analysis.GcAllocBytes, Is.EqualTo(2048));
+            Assert.That(analysis.TopMarkers.Single().BaselineSelfMs, Is.EqualTo(12));
+        }
+
+        [Test]
+        public void CapturingSameFrameReturnsExistingRecord()
+        {
+            var source = new TestProfilerDataSource();
+            source.AddFrame(5, 17, 1000);
+            var provider = new ProfilerInsightDataProvider(source);
+
+            var record = provider.CaptureFrame(5);
+
+            Assert.That(provider.CaptureFrame(5), Is.SameAs(record));
+            Assert.That(provider.Records.Count, Is.EqualTo(1));
+        }
+
+        [Test]
+        public void UnreadableFrameDoesNotAddRecord()
+        {
+            var provider = new ProfilerInsightDataProvider(new TestProfilerDataSource());
+
+            Assert.That(provider.CaptureFrame(5), Is.Null);
+            Assert.That(provider.Records, Is.Empty);
+            Assert.Throws<ArgumentOutOfRangeException>(() => provider.CaptureFrame(-1));
+        }
+
+        [Test]
+        public void SkipsUnreadableEarlierFramesWhenCheckingMinimumBaselineSampleCount()
+        {
+            var source = new TestProfilerDataSource();
+            for (var index = 0; index < 4; index++)
+                source.AddFrame(index, 15, 1000 + index * 15);
+            source.AddFrame(10, 40, 1150);
+            var provider = new ProfilerInsightDataProvider(source);
+
+            var record = provider.CaptureFrame(10);
+
+            Assert.That(record.BaselineMs, Is.Zero);
+            Assert.That(provider.GetAnalysis(record).HasBaseline, Is.False);
+        }
+
+        [Test]
+        public void BaselineUsesAtMostThePrevious120Frames()
+        {
+            var source = new TestProfilerDataSource();
+            for (var index = 0; index <= 200; index++)
+                source.AddFrame(index, index + 1, 1000 + index * 15);
+            var provider = new ProfilerInsightDataProvider(source);
+
+            var record = provider.CaptureFrame(200);
+
+            Assert.That(record.BaselineMs, Is.EqualTo(140.5));
+            Assert.That(record.TimeSeconds, Is.EqualTo(3));
+        }
+
+        [Test]
+        public void BufferOverwriteKeepsSavedAnalysisAndSessionStart()
+        {
+            var source = new TestProfilerDataSource();
+            var frame = source.AddFrame(3, 50, 1000);
+            frame.Roots = new[] { new SampleNode { Name = "PlayerLoop", Calls = 1, SelfMs = 20 } };
+            var provider = new ProfilerInsightDataProvider(source);
+            var record = provider.CaptureFrame(3);
+            var saved = provider.GetAnalysis(record);
+
+            source.RemoveFrame(3);
+            source.AddFrame(4, 20, 1250);
+
+            Assert.That(source.ReadSnapshot(3), Is.Null);
+            Assert.That(provider.GetAnalysis(record), Is.SameAs(saved));
+            Assert.That(saved.Roots.Single().Name, Is.EqualTo("PlayerLoop"));
+            Assert.That(provider.CaptureFrame(4).TimeSeconds, Is.EqualTo(0.25));
+        }
+    }
+
+    internal sealed class TestProfilerDataSource : IProfilerDataSource
+    {
+        private readonly SortedDictionary<long, FrameSnapshot> frames = new SortedDictionary<long, FrameSnapshot>();
+
+        public long FirstFrameIndex => frames.Count == 0 ? -1 : frames.Keys.First();
+        public long LastFrameIndex => frames.Count == 0 ? -1 : frames.Keys.Last();
+
+        public FrameSnapshot AddFrame(long frameIndex, double frameMs, double frameStartMs)
+        {
+            var snapshot = new FrameSnapshot { FrameIndex = frameIndex, FrameMs = frameMs, FrameStartMs = frameStartMs };
+            frames.Add(frameIndex, snapshot);
+            return snapshot;
+        }
+
+        public void RemoveFrame(long frameIndex)
+        {
+            frames.Remove(frameIndex);
+        }
+
+        public bool TryReadFrameTime(long frameIndex, out double frameMs, out double frameStartMs)
+        {
+            var frame = ReadSnapshot(frameIndex);
+            frameMs = frame?.FrameMs ?? 0;
+            frameStartMs = frame?.FrameStartMs ?? 0;
+            return frame != null;
+        }
+
+        public FrameSnapshot ReadSnapshot(long frameIndex)
+        {
+            return frames.TryGetValue(frameIndex, out var frame) ? frame : null;
+        }
+    }
+}

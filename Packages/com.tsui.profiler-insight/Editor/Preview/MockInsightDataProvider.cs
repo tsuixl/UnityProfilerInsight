@@ -30,6 +30,7 @@ namespace Tsui.ProfilerInsight.Preview
         }
 
         public IReadOnlyList<CaptureRecord> Records => records;
+        public bool CanRequestAnalysis => true;
 
         public CaptureRecord CaptureFrame(long frameIndex)
         {
@@ -162,6 +163,7 @@ namespace Tsui.ProfilerInsight.Preview
                 FrameIndex = frameIndex,
                 FrameMs = frameMs,
                 BaselineMs = baselineMs,
+                HasBaseline = true,
                 GcAllocBytes = root.GcAllocBytes,
                 TopMarkers = markers.OrderByDescending(marker => marker.DeltaMs).ToArray(),
                 Roots = new[] { root }

@@ -19,6 +19,7 @@ namespace Tsui.ProfilerInsight.UI.Views
         private readonly ToolbarButton analyzeSelectedFrame;
         private readonly Label sessionSummary;
         private readonly CaptureListView captureList;
+        private readonly HelpBox noRecords;
         private long selectedFrame = -1;
         private long firstAvailableFrame = -1;
         private long lastAvailableFrame = -1;
@@ -56,6 +57,7 @@ namespace Tsui.ProfilerInsight.UI.Views
             ConfigureSettingsButton(Element.Q<ToolbarButton>("settings"));
 
             CaptureDetail = new FrameDetailView(detailLayout, data);
+            noRecords = Element.Q<HelpBox>("no-records");
             Element.Q<VisualElement>("capture-detail").Add(CaptureDetail.Element);
             CaptureDetail.GoToFrameRequested += index => GoToFrameRequested?.Invoke(index);
 
@@ -87,6 +89,9 @@ namespace Tsui.ProfilerInsight.UI.Views
                 return;
 
             var record = data.CaptureFrame(selectedFrame);
+            if (record == null)
+                return;
+
             captureList.RefreshAndSelect(data.Records, record);
             UpdateSessionSummary();
             BindCapture(record);
@@ -109,6 +114,7 @@ namespace Tsui.ProfilerInsight.UI.Views
 
         private void BindCapture(CaptureRecord record)
         {
+            InsightViewLayout.SetVisible(noRecords, data.Records.Count == 0);
             InsightViewLayout.SetVisible(CaptureDetail.Element, record != null);
             CaptureDetail.Bind(record);
             UpdateGoToFrame();

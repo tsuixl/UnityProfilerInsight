@@ -1,7 +1,9 @@
 using System.Linq;
 using NUnit.Framework;
+using Tsui.ProfilerInsight.Core;
 using Tsui.ProfilerInsight.Models;
 using Tsui.ProfilerInsight.Preview;
+using Tsui.ProfilerInsight.Tests.Core;
 using Tsui.ProfilerInsight.UI.Views;
 using UnityEditor;
 using UnityEditor.UIElements;
@@ -182,6 +184,67 @@ namespace Tsui.ProfilerInsight.Tests.UI
             Assert.That(record.Source, Is.EqualTo(CaptureSource.Detected));
             Assert.That(root.CaptureDetail.Element.Q<Label>("frame-number").text, Is.EqualTo("Frame 1942"));
             Assert.That(data.GetReport(record), Is.SameAs(report));
+        }
+
+        [Test]
+        public void EmptyStateIsVisibleUntilFirstCapture()
+        {
+            var source = new TestProfilerDataSource();
+            source.AddFrame(5, 30, 1000).IsTruncated = true;
+            var root = new InsightRootView(new ProfilerInsightDataProvider(source));
+            var help = root.Element.Q<HelpBox>("no-records");
+
+            Assert.That(help.text, Is.EqualTo("No records yet. Select a frame in the Profiler, then click Analyze Selected Frame."));
+            Assert.That(help.messageType, Is.EqualTo(HelpBoxMessageType.Info));
+            Assert.That(help.style.display.value, Is.EqualTo(DisplayStyle.Flex));
+            Assert.That(root.CaptureDetail.Element.style.display.value, Is.EqualTo(DisplayStyle.None));
+
+            root.SetSelectedFrame(5);
+            root.AnalyzeSelectedFrame();
+
+            Assert.That(help.style.display.value, Is.EqualTo(DisplayStyle.None));
+            var detail = root.CaptureDetail.Element;
+            Assert.That(detail.style.display.value, Is.EqualTo(DisplayStyle.Flex));
+            Assert.That(detail.Q<Label>("frame-baseline").text, Is.EqualTo("Baseline -"));
+            Assert.That(detail.Q<Label>("frame-delta").text, Is.EqualTo("Delta -"));
+            var truncated = detail.Q<Label>("hierarchy-truncated");
+            Assert.That(truncated.text, Is.EqualTo("Hierarchy truncated"));
+            Assert.That(truncated.style.display.value, Is.EqualTo(DisplayStyle.Flex));
+        }
+
+        [Test]
+        public void AiAnalysisButtonIsDisabledWhenProviderCannotRequestAnalysis()
+        {
+            var source = new TestProfilerDataSource();
+            source.AddFrame(5, 30, 1000);
+            var data = new ProfilerInsightDataProvider(source);
+            var record = data.CaptureFrame(5);
+            var root = new InsightRootView(data);
+            var analyze = root.CaptureDetail.Element.Q<ToolbarButton>("analyze");
+
+            Assert.That(analyze.enabledSelf, Is.False);
+            Assert.That(analyze.tooltip, Is.EqualTo("AI analysis is not available yet."));
+            Assert.DoesNotThrow(root.CaptureDetail.RequestAnalysis);
+            Assert.That(record.HasAIReport, Is.False);
+        }
+
+        [Test]
+        public void AnalyzingAnUnreadableFrameKeepsListAndSelection()
+        {
+            var source = new TestProfilerDataSource();
+            source.AddFrame(5, 30, 1000);
+            var data = new ProfilerInsightDataProvider(source);
+            var record = data.CaptureFrame(5);
+            var root = new InsightRootView(data);
+            var list = root.Element.Q<MultiColumnListView>("capture-list");
+
+            root.SetSelectedFrame(6);
+            root.AnalyzeSelectedFrame();
+
+            Assert.That(data.Records.Count, Is.EqualTo(1));
+            Assert.That(list.itemsSource.Count, Is.EqualTo(1));
+            Assert.That(list.selectedItem, Is.SameAs(record));
+            Assert.That(root.CaptureDetail.Element.Q<Label>("frame-number").text, Is.EqualTo("Frame 5"));
         }
     }
 }
