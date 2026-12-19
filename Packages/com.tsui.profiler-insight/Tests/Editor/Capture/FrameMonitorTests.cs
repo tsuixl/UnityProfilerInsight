@@ -9,6 +9,26 @@ namespace Tsui.ProfilerInsight.Tests.Capture
     internal sealed class FrameMonitorTests
     {
         [Test]
+        public void ApplyingSettingsUsesTheNewThresholdAndDiscardsTheOpenSegmentAndBaseline()
+        {
+            var source = new TestProfilerDataSource();
+            using var monitor = new FrameMonitor(source, new DetectionSettings { Mode = DetectionMode.Fixed }, true);
+            var detected = new List<StutterSegment>();
+            monitor.StutterDetected += detected.Add;
+            source.RecordFrame(10, 12);
+            source.RecordFrame(11, 55);
+
+            monitor.ApplyDetectionSettings(new DetectionSettings { Mode = DetectionMode.Fixed, FixedThresholdMs = 80 });
+            source.RecordFrame(12, 79);
+            source.RecordFrame(13, 80);
+            source.RecordFrame(14, 10);
+
+            Assert.That(detected, Has.Count.EqualTo(1));
+            Assert.That(detected[0].StartFrame, Is.EqualTo(13));
+            Assert.That(detected[0].BaselineMs, Is.EqualTo(79));
+        }
+
+        [Test]
         public void RecordedFramesEmitASegmentWithoutReadingSnapshots()
         {
             var source = new TestProfilerDataSource();

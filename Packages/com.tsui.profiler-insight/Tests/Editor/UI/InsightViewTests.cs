@@ -27,6 +27,7 @@ namespace Tsui.ProfilerInsight.Tests.UI
 
             using var root = CreateRoot(new MockInsightDataProvider());
             Assert.That(root.Element, Is.Not.InstanceOf<HelpBox>());
+            Assert.That(root.Element.Q<ToolbarButton>("settings").enabledSelf, Is.True);
             var columns = root.Element.Q<MultiColumnListView>("capture-list").columns;
             Assert.That(columns.Select(column => column.title),
                 Is.EqualTo(new[] { "Time", "Frame", "Duration ms", "Frames", "Source", "AI" }));
@@ -424,7 +425,7 @@ namespace Tsui.ProfilerInsight.Tests.UI
             Assert.That(changes, Is.Zero);
 
             // BaseField 只有挂到面板后才派发值变化事件。
-            var window = UnityEngine.ScriptableObject.CreateInstance<EditorWindow>();
+            var window = UnityEngine.ScriptableObject.CreateInstance<InsightTestWindow>();
             try
             {
                 window.rootVisualElement.Add(root.Element);
@@ -442,7 +443,7 @@ namespace Tsui.ProfilerInsight.Tests.UI
             }
             finally
             {
-                window.Close();
+                InsightTestWindow.CloseAndForget(window);
             }
         }
 

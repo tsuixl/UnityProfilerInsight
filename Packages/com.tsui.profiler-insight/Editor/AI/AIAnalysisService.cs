@@ -10,52 +10,65 @@ namespace Tsui.ProfilerInsight.AI
 {
     internal readonly struct AIAnalysisOptions
     {
-        public AIAnalysisOptions(AIChannel channel, string claudeModel = null, string codexModel = null, int timeoutSeconds = 180)
+        public AIAnalysisOptions(AIChannel channel, string claudeModel = null, string codexModel = null,
+            int timeoutSeconds = 180, string deepSeekModel = null, string openAICompatibleModel = null,
+            AIReportLanguage language = AIReportLanguage.English)
         {
             Channel = channel;
             ClaudeModel = claudeModel;
             CodexModel = codexModel;
+            DeepSeekModel = deepSeekModel;
+            OpenAICompatibleModel = openAICompatibleModel;
+            Language = language;
             Timeout = TimeSpan.FromSeconds(timeoutSeconds > 0 ? timeoutSeconds : 180);
         }
 
         public AIChannel Channel { get; }
         public string ClaudeModel { get; }
         public string CodexModel { get; }
+        public string DeepSeekModel { get; }
+        public string OpenAICompatibleModel { get; }
+        public AIReportLanguage Language { get; }
         public TimeSpan Timeout { get; }
 
         public string ModelFor(AIChannel channel)
         {
-            return (channel == AIChannel.ClaudeCli ? ClaudeModel : channel == AIChannel.CodexCli ? CodexModel : null)?.Trim();
+            return (channel switch
+            {
+                AIChannel.ClaudeCli => ClaudeModel,
+                AIChannel.CodexCli => CodexModel,
+                AIChannel.DeepSeek => DeepSeekModel,
+                AIChannel.OpenAICompatible => OpenAICompatibleModel,
+                _ => null
+            })?.Trim();
         }
     }
 
     internal sealed class AIAnalysisService : IDisposable
     {
-        private static readonly AIChannel[] AutoOrder = { AIChannel.ClaudeCli, AIChannel.CodexCli };
-        private readonly IReadOnlyDictionary<AIChannel, IAIProvider> providers;
-        private readonly AIAnalysisOptions options;
+        private static readonly AIChannel[] AutoOrder =
+            { AIChannel.ClaudeCli, AIChannel.CodexCli, AIChannel.DeepSeek, AIChannel.OpenAICompatible };
+        private readonly Func<IEnumerable<IAIProvider>> createProviders;
+        private readonly Func<AIAnalysisOptions> readOptions;
         private readonly ConcurrentQueue<Action> mainThread = new ConcurrentQueue<Action>();
         private CancellationTokenSource cancellation;
         private Task worker;
         private bool disposed;
 
         public AIAnalysisService(IEnumerable<IAIProvider> providers, AIAnalysisOptions options)
+            : this(() => providers, () => options)
         {
-            this.providers = providers.ToDictionary(provider => provider.Channel);
-            this.options = options;
+        }
+
+        public AIAnalysisService(Func<IEnumerable<IAIProvider>> createProviders, Func<AIAnalysisOptions> readOptions)
+        {
+            this.createProviders = createProviders;
+            this.readOptions = readOptions;
         }
 
         public bool IsRunning => cancellation != null;
 
-        public string InitialMessage
-        {
-            get
-            {
-                if (providers.TryGetValue(options.Channel, out var provider))
-                    return $"Checking {provider.DisplayName} sign-in…";
-                return options.Channel == AIChannel.Auto ? "Checking Claude Code CLI and Codex CLI availability…" : "Checking the selected AI provider…";
-            }
-        }
+        public string InitialMessage => "Checking AI provider availability…";
 
         // 状态切换、回调与释放由编辑器主线程驱动。
         public bool TryStart(CaptureRecord record, FrameAnalysis frame, Action<string> progress,
@@ -64,6 +77,8 @@ namespace Tsui.ProfilerInsight.AI
             if (disposed || IsRunning)
                 return false;
 
+            var options = readOptions();
+            var providers = createProviders().ToDictionary(provider => provider.Channel);
             var source = new CancellationTokenSource();
             cancellation = source;
             var frameIndex = frame.FrameIndex;
@@ -74,14 +89,14 @@ namespace Tsui.ProfilerInsight.AI
                 string error = null;
                 try
                 {
-                    var provider = SelectProvider(source.Token);
+                    var provider = SelectProvider(providers, options.Channel, source.Token);
                     var model = options.ModelFor(provider.Channel);
                     mainThread.Enqueue(() =>
                     {
                         if (!source.IsCancellationRequested)
                             progress?.Invoke($"Analyzing with {provider.DisplayName}…");
                     });
-                    var prompt = AnalysisPrompt.Build(segmentFrames, frame);
+                    var prompt = AnalysisPrompt.Build(segmentFrames, frame, options.Language);
                     var output = provider.Request(prompt, model, options.Timeout, source.Token);
                     report = AnalysisReportParser.Parse(output);
                     report.FrameIndex = frameIndex;
@@ -98,7 +113,7 @@ namespace Tsui.ProfilerInsight.AI
                 }
                 catch (Exception)
                 {
-                    error = "AI analysis failed unexpectedly. Check the local CLI and try again.";
+                    error = "AI analysis failed unexpectedly. Check your AI settings and try again.";
                 }
 
                 mainThread.Enqueue(() =>
@@ -141,12 +156,13 @@ namespace Tsui.ProfilerInsight.AI
             }
         }
 
-        private IAIProvider SelectProvider(CancellationToken token)
+        private static IAIProvider SelectProvider(IReadOnlyDictionary<AIChannel, IAIProvider> providers,
+            AIChannel selectedChannel, CancellationToken token)
         {
-            if (options.Channel != AIChannel.Auto)
+            if (selectedChannel != AIChannel.Auto)
             {
-                if (!providers.TryGetValue(options.Channel, out var fixedProvider))
-                    throw new AIProviderException("The selected AI provider is unavailable. Select Auto, Claude Code CLI, or Codex CLI.");
+                if (!providers.TryGetValue(selectedChannel, out var fixedProvider))
+                    throw new AIProviderException("The selected AI provider is unavailable. Check your AI settings or select Auto.");
                 var status = fixedProvider.GetStatus(token);
                 if (status.Availability != AIAvailability.Available)
                     throw new AIProviderException(status.Message);
@@ -172,7 +188,7 @@ namespace Tsui.ProfilerInsight.AI
                 }
             }
 
-            throw new AIProviderException("No AI provider is available. Install and sign in to Claude Code CLI or Codex CLI, then try again."
+            throw new AIProviderException("No AI provider is available. Install and sign in to a local CLI or configure an API channel in Preferences."
                 + (reasons.Count > 0 ? "\n\n" + string.Join("\n", reasons) : string.Empty));
         }
     }

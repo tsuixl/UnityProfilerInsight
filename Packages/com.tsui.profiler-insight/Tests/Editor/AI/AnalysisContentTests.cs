@@ -52,6 +52,19 @@ namespace Tsui.ProfilerInsight.Tests.AI
     internal sealed class AnalysisContentTests
     {
         [Test]
+        public void ReportLanguageDoesNotChangeJsonFieldNamesOrEnumValues()
+        {
+            var frame = AnalysisTestData.CreateFrame();
+            var english = AnalysisPrompt.Build(1, frame);
+            var chinese = AnalysisPrompt.Build(1, frame, AIReportLanguage.SimplifiedChinese);
+
+            Assert.That(english, Does.Contain("Write the report content in English"));
+            Assert.That(chinese, Does.Contain("Write the report content in Simplified Chinese")
+                .And.Contain("Keep all JSON field names and enum values in English")
+                .And.Contain(AnalysisReportParser.Schema));
+        }
+
+        [Test]
         public void PromptIncludesEvidenceAndAppliesRelativeThreshold()
         {
             var frame = AnalysisTestData.CreateFrame();

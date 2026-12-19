@@ -224,8 +224,8 @@ namespace Tsui.ProfilerInsight.UI.Views
                 button.text = "Settings";
             }
 
-            button.tooltip = "Settings are not available in this preview.";
-            button.SetEnabled(false);
+            button.tooltip = "Open Profiler Insight preferences.";
+            button.clicked += InsightPreferences.Open;
         }
     }
 

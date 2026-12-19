@@ -47,17 +47,13 @@ namespace Tsui.ProfilerInsight.Core
                 if (current == null)
                 {
                     var settings = InsightSettings.instance;
-                    var storage = CreateStorage(settings.DataDirectory);
-                    var locator = new CliExecutableLocator();
-                    var runner = new CliProcessRunner();
-                    var ai = new AIAnalysisService(new IAIProvider[]
-                    {
-                        new ClaudeCliProvider(locator, runner, settings.ClaudeExecutablePath),
-                        new CodexCliProvider(locator, runner, settings.CodexExecutablePath)
-                    }, settings.GetAIAnalysisOptions());
-                    current = new InsightSession(new UnityProfilerDataSource(), settings.GetDetectionSettings(),
-                        settings.MaxRecords, !suppressCurrentForTests && settings.MonitoringEnabled, storage,
-                        settings.MaxSessions, SessionState.GetString(SessionStateKey, string.Empty), ai) { settings = settings };
+                    var values = settings.Values;
+                    var storage = CreateStorage(values.DataDirectory);
+                    var factory = new AIProviderFactory(new ApiKeys(new EditorPrefsApiKeyStore()));
+                    var ai = new AIAnalysisService(() => factory.CreateProviders(values), values.GetAIAnalysisOptions);
+                    current = new InsightSession(new UnityProfilerDataSource(), values.GetDetectionSettings(),
+                        values.maxRecords, !suppressCurrentForTests && values.monitoringEnabled, storage,
+                        values.maxSessions, SessionState.GetString(SessionStateKey, string.Empty), ai) { settings = settings };
                     current.data.CaptureSuppressed = suppressCurrentForTests;
                     current.data.CurrentSessionChanged += SaveCurrentSessionId;
                     SaveCurrentSessionId();
@@ -82,7 +78,7 @@ namespace Tsui.ProfilerInsight.Core
                 if (current != null)
                 {
                     current.pending.Clear();
-                    current.monitor.Enabled = !value && current.settings.MonitoringEnabled;
+                    current.monitor.Enabled = !value && current.settings.Values.monitoringEnabled;
                     current.data.CaptureSuppressed = value;
                 }
             }
@@ -99,10 +95,19 @@ namespace Tsui.ProfilerInsight.Core
                 monitor.Enabled = value;
                 if (settings != null)
                 {
-                    settings.MonitoringEnabled = value;
+                    settings.Values.monitoringEnabled = value;
                     settings.SaveChanges();
                 }
             }
+        }
+
+        internal static void ApplyCurrentDetectionSettings()
+        {
+            if (current == null)
+                return;
+            var values = current.settings.Values;
+            current.monitor.ApplyDetectionSettings(values.GetDetectionSettings());
+            current.monitor.Enabled = !suppressCurrentForTests && values.monitoringEnabled;
         }
 
         public void Dispose()

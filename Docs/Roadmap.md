@@ -23,7 +23,8 @@ v0.1.0 的目标是打通“发现卡顿、查看帧证据、按需 AI 分析”
 - 真机连接下 Insight 模块曲线可用的计数器（M1）
 - 真机 Development Build 连接下的帧读取与卡顿检测（M1–M2 仅在 Editor 下验证）
 - 真实项目下卡顿快照的典型体积（单个快照的节点上限为 20000）
-- DeepSeek API 当前的模型名称与 JSON 输出模式（M5）
+- DeepSeek 与 OpenAI 兼容通道的真实调用（模型名以 `/models` 接口为准，JSON 输出用 `response_format`，尚未用真实 Key 验证）
+- Claude Code CLI 与 Codex CLI 的真实分析调用（已验证登录状态查询）
 
 ## v0.1.0 之后
 

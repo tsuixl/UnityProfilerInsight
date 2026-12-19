@@ -16,7 +16,8 @@ namespace Tsui.ProfilerInsight.AI
     {
         NotInstalled,
         NotSignedIn,
-        Available
+        Available,
+        NotConfigured
     }
 
     internal readonly struct AIProviderStatus

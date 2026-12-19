@@ -1,3 +1,4 @@
+using System;
 using Tsui.ProfilerInsight.AI;
 using Tsui.ProfilerInsight.Core;
 using Tsui.ProfilerInsight.Detection;
@@ -9,7 +10,7 @@ namespace Tsui.ProfilerInsight.Settings
     [FilePath("UserSettings/ProfilerInsightSettings.asset", FilePathAttribute.Location.ProjectFolder)]
     internal sealed class InsightSettings : ScriptableSingleton<InsightSettings>
     {
-        private const string DefaultDataDirectory = "ProfilerInsight";
+        internal const string DefaultDataDirectory = "ProfilerInsight";
         [SerializeField] private bool monitoringEnabled = true;
         [SerializeField] private DetectionMode mode = DetectionSettings.DefaultMode;
         [SerializeField] private float fixedThresholdMs = DetectionSettings.DefaultFixedThresholdMs;
@@ -27,24 +28,59 @@ namespace Tsui.ProfilerInsight.Settings
         [SerializeField] private string codexExecutablePath;
         [SerializeField] private string codexModel;
         [SerializeField] private int aiRequestTimeoutSeconds = 180;
+        [SerializeField] private string deepSeekModel = OpenAICompatibleProvider.DefaultDeepSeekModel;
+        [SerializeField] private string deepSeekKeyEnvironmentVariable;
+        [SerializeField] private string openAICompatibleBaseUrl;
+        [SerializeField] private string openAICompatibleModel;
+        [SerializeField] private string openAICompatibleKeyEnvironmentVariable;
+        [SerializeField] private AIReportLanguage reportLanguage = AIReportLanguage.English;
 
-        public bool MonitoringEnabled
+        // 保留既有 UserSettings 序列化字段，纯数据副本供设置页与 Edit Mode 测试使用。
+        private InsightSettingsValues values;
+        public InsightSettingsValues Values => values ??= JsonUtility.FromJson<InsightSettingsValues>(JsonUtility.ToJson(this));
+
+        public void SaveChanges()
         {
-            get => monitoringEnabled;
-            set => monitoringEnabled = value;
+            JsonUtility.FromJsonOverwrite(JsonUtility.ToJson(Values), this);
+            Save(saveAsText: true);
         }
+    }
 
-        public int MaxRecords => maxRecords;
-        public int MaxSessions => maxSessions;
-        public string DataDirectory => string.IsNullOrWhiteSpace(dataDirectory) ? DefaultDataDirectory : dataDirectory;
-        public string ClaudeExecutablePath => claudeExecutablePath;
-        public string CodexExecutablePath => codexExecutablePath;
+    [Serializable]
+    internal sealed class InsightSettingsValues
+    {
+        public bool monitoringEnabled = true;
+        public DetectionMode mode = DetectionSettings.DefaultMode;
+        public float fixedThresholdMs = DetectionSettings.DefaultFixedThresholdMs;
+        public float dynamicMultiplier = DetectionSettings.DefaultDynamicMultiplier;
+        public int targetFrameRate = DetectionSettings.DefaultTargetFrameRate;
+        public int baselineWindow = DetectionSettings.DefaultBaselineWindow;
+        public int minBaselineFrames = DetectionSettings.DefaultMinBaselineFrames;
+        public int maxSegmentFrames = DetectionSettings.DefaultMaxSegmentFrames;
+        public int maxRecords = ProfilerInsightDataProvider.DefaultMaxRecords;
+        public int maxSessions = ProfilerInsightDataProvider.DefaultMaxSessions;
+        public string dataDirectory = InsightSettings.DefaultDataDirectory;
+        public AIChannel defaultAIChannel = AIChannel.Auto;
+        public string claudeExecutablePath;
+        public string claudeModel;
+        public string codexExecutablePath;
+        public string codexModel;
+        public int aiRequestTimeoutSeconds = 180;
+        public string deepSeekModel = OpenAICompatibleProvider.DefaultDeepSeekModel;
+        public string deepSeekKeyEnvironmentVariable;
+        public string openAICompatibleBaseUrl;
+        public string openAICompatibleModel;
+        public string openAICompatibleKeyEnvironmentVariable;
+        public AIReportLanguage reportLanguage = AIReportLanguage.English;
+
+        public string DataDirectory => string.IsNullOrWhiteSpace(dataDirectory) ? InsightSettings.DefaultDataDirectory : dataDirectory;
+        public string DeepSeekModel => string.IsNullOrWhiteSpace(deepSeekModel) ? OpenAICompatibleProvider.DefaultDeepSeekModel : deepSeekModel;
 
         public AIAnalysisOptions GetAIAnalysisOptions()
         {
-            return new AIAnalysisOptions(defaultAIChannel, claudeModel, codexModel, aiRequestTimeoutSeconds);
+            return new AIAnalysisOptions(defaultAIChannel, claudeModel, codexModel, aiRequestTimeoutSeconds,
+                DeepSeekModel, openAICompatibleModel, reportLanguage);
         }
-
         public DetectionSettings GetDetectionSettings()
         {
             return new DetectionSettings
@@ -59,9 +95,5 @@ namespace Tsui.ProfilerInsight.Settings
             };
         }
 
-        public void SaveChanges()
-        {
-            Save(saveAsText: true);
-        }
     }
 }

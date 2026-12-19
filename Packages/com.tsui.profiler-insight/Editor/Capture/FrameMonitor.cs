@@ -7,15 +7,14 @@ namespace Tsui.ProfilerInsight.Capture
     internal sealed class FrameMonitor : IDisposable
     {
         private readonly IProfilerDataSource source;
-        private readonly StutterDetector detector;
-        private readonly StutterMerger merger;
+        private StutterDetector detector;
+        private StutterMerger merger;
         private bool enabled;
 
         public FrameMonitor(IProfilerDataSource source, DetectionSettings settings, bool enabled)
         {
             this.source = source;
-            detector = new StutterDetector(settings);
-            merger = new StutterMerger(settings.MaxSegmentFrames);
+            ApplyDetectionSettings(settings);
             this.enabled = enabled;
             source.FrameRecorded += OnFrameRecorded;
             source.Reset += OnReset;
@@ -39,6 +38,12 @@ namespace Tsui.ProfilerInsight.Capture
         {
             source.FrameRecorded -= OnFrameRecorded;
             source.Reset -= OnReset;
+        }
+
+        public void ApplyDetectionSettings(DetectionSettings settings)
+        {
+            detector = new StutterDetector(settings);
+            merger = new StutterMerger(settings.MaxSegmentFrames);
         }
 
         private void OnFrameRecorded(long frameIndex)

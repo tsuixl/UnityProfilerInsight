@@ -12,6 +12,24 @@ namespace Tsui.ProfilerInsight.AI
             @"\G[ \t\r\n]*(?:""(?<string>(?:[^""\\\x00-\x1f]|\\(?:[""\\/bfnrt]|u[0-9a-fA-F]{4}))*)""|(?<atom>true|false|null|-?(?:0|[1-9][0-9]*)(?:\.[0-9]+)?(?:[eE][+-]?[0-9]+)?)|(?<punct>[{}\[\],:]))");
         private static readonly Regex Escape = new Regex(@"\\(?:u[0-9a-fA-F]{4}|[""\\/bfnrt])");
 
+        internal static string DecodeEscapes(string text)
+        {
+            return Escape.Replace(text, match =>
+            {
+                var escape = match.Value;
+                return escape[1] switch
+                {
+                    'u' => ((char)int.Parse(escape.Substring(2), NumberStyles.HexNumber, CultureInfo.InvariantCulture)).ToString(),
+                    'b' => "\b",
+                    'f' => "\f",
+                    'n' => "\n",
+                    'r' => "\r",
+                    't' => "\t",
+                    _ => escape.Substring(1)
+                };
+            });
+        }
+
         public static Dictionary<string, string> ReadObject(string json)
         {
             var reader = new Reader(json);
@@ -101,7 +119,7 @@ namespace Tsui.ProfilerInsight.AI
                         else
                         {
                             var value = ReadRawValue(depth + 1);
-                            name = Escape.Replace(name, match => DecodeEscape(match.Value));
+                            name = DecodeEscapes(name);
                             if (fields.ContainsKey(name))
                                 throw new FormatException();
                             fields.Add(name, value);
@@ -125,20 +143,6 @@ namespace Tsui.ProfilerInsight.AI
                     Advance();
                 else
                     throw new FormatException();
-            }
-
-            private static string DecodeEscape(string escape)
-            {
-                return escape[1] switch
-                {
-                    'u' => ((char)int.Parse(escape.Substring(2), NumberStyles.HexNumber, CultureInfo.InvariantCulture)).ToString(),
-                    'b' => "\b",
-                    'f' => "\f",
-                    'n' => "\n",
-                    'r' => "\r",
-                    't' => "\t",
-                    _ => escape.Substring(1)
-                };
             }
 
             private void Advance()

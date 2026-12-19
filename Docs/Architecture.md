@@ -1,6 +1,6 @@
 # 架构（规划）
 
-当前仅有 Editor-only UPM 包骨架。插件计划以原生 Profiler 模块（`ProfilerModule`）集成到 Unity Profiler 窗口。数据来自 Editor Play Mode 或 Unity Profiler 连接的 Development Build，无需在 Player 中集成插件代码。
+插件是 Editor-only UPM 包，以原生 Profiler 模块（`ProfilerModule`）集成到 Unity Profiler 窗口。数据来自 Editor Play Mode 或 Unity Profiler 连接的 Development Build，无需在 Player 中集成插件代码。
 
 Profiler 录制期间自动检测并记录卡顿。录制流程独立于 AI 分析，用户在 Profiler 中选定帧并主动请求后，才对所选帧发起 AI 分析。
 
@@ -68,7 +68,7 @@ Profiler 录制期间自动检测并记录卡顿。录制流程独立于 AI 分�
 | 内容 | 位置与原因 |
 |---|---|
 | 设置项（检测模式、阈值、基线窗口等） | 使用 Unity 标准文本格式，保存在工程的 `UserSettings/` 下，属于个人设置，不进版本库 |
-| API Key | 只保存在本机（`EditorPrefs` 或系统凭据），不写入工程目录，避免被误提交 |
+| API Key | 直接填写的 Key 按通道保存在当前用户的本机 `EditorPrefs`。使用环境变量时，工程的 `UserSettings/` 只保存变量名 |
 | 原生 Profiler 录制文件（`.data`） | 仅在用户主动保存时生成，位置由用户选择 |
 
 ## 界面规范
@@ -88,6 +88,14 @@ Profiler 录制期间自动检测并记录卡顿。录制流程独立于 AI 分�
 
 - `Insight.uss` 只负责布局（间距、宽高），不定义视觉风格。
 - 界面文案默认英文，与原生 Profiler 一致，中文为可选语言；AI 报告的输出语言单独设置。
+
+### 设置
+
+Insight 工具栏的齿轮打开 `Preferences/Profiler Insight`。页面分为 Detection、Storage 和 AI。
+
+- Detection 修改立即生效，重建检测基线并清除尚未结束的卡顿段。
+- Storage 修改在下次脚本重载或重开编辑器后生效。
+- AI 通道、可执行文件路径、模型、Key、超时和报告语言的修改在下次分析时生效。通道状态在后台查询，HTTP 通道的状态只检查配置。可手动刷新，关闭设置页时取消未完成的查询。
 
 ## 卡顿检测
 
@@ -128,9 +136,9 @@ AI 层通过 `IAIProvider` 接口接入多种通道，分析只在用户点击�
 
 ### 通道与模型选择
 
-- 默认通道为自动选择，按 Claude Code CLI、Codex CLI、DeepSeek API、OpenAI Compatible API 的顺序取第一个可用的。固定通道时只检查该通道。当前已接入两个本机 CLI，API 通道和设置界面待实现。
-- 每个通道有自己的默认模型，用户可以修改。CLI 通道留空时使用 CLI 自身的默认模型；API 通道的可选模型优先从服务端的模型列表接口获取，获取失败时允许手动填写。
-- API 通道只有在配置了 Key 时才算可用。
+- 默认通道为自动选择，按 Claude Code CLI、Codex CLI、DeepSeek API、OpenAI Compatible API 的顺序取第一个可用的。固定通道时只检查该通道。
+- CLI 模型留空时使用 CLI 自身的默认模型。DeepSeek 的默认模型为 `deepseek-flash`。OpenAI Compatible 的 Base URL 和模型由用户填写。HTTP 通道配置了 Key、有效的 Base URL 和模型后视为可用。
+- 在设置页使用 `Fetch Models` 调用 `GET {BaseUrl}/models`，从 `data[].id` 获取模型列表。也可以手动填写模型。
 
 ### 识别本机 CLI
 
@@ -140,13 +148,21 @@ AI 层通过 `IAIProvider` 接口接入多种通道，分析只在用户点击�
 
 ### 调用约束
 
-- 同一时间只运行一项分析。CLI 查询和请求在后台执行，提示词经标准输入传入，请求默认超时 180 秒。界面按记录显示进行中或失败状态。取消、域重载和退出会终止正在运行的进程树。
+- 同一时间只运行一项分析。CLI 查询与分析请求在后台执行，CLI 的提示词经标准输入传入。分析请求默认超时 180 秒。界面按记录显示进行中或失败状态。取消、域重载和退出会终止正在运行的进程树或中止 HTTP 请求。
 - 使用单次请求的临时空目录作为工作目录，结束后清理。Claude Code 关闭工具、Hooks、MCP 和会话保存。Codex 使用只读沙箱和临时会话，跳过用户配置并关闭 Shell 工具、Hooks、插件和 Web Search。
 - 发送的数据包括峰值帧耗时、基线、卡顿段帧数、GC Alloc、排除的 EditorLoop 耗时、采集截断标记、最多 30 个按 Self 增量排序的 Marker，以及裁剪后的调用树。只发送性能统计和 Marker 名称，不发送源码或工程文件内容。
 - 调用树最多保留 16 层和 150 个节点。节点 Total 耗时须达到帧耗时的 2% 和 0.5 ms 两者中的较大值。提示词最多 16000 字符，超出时进一步减少排行和调用树条目，并标记裁剪。
 - 模型按 JSON Schema 返回报告，由 `JsonUtility` 解析并校验。Claude 经 `.cmd` 或 `.bat` 启动时，Schema 只写进提示词。Codex 通过临时 Schema 文件约束输出。解析或校验失败时显示错误。
+- 报告内容默认使用英语，可切换为简体中文。JSON 字段名和枚举值保持英文。
 - 报告保存在对应记录的 `{RecordId}.report.pinsight`，与会话索引和快照同目录。重新分析成功后覆盖旧报告。内存模式下报告随记录保留到会话关闭。可在界面选择位置导出 Markdown。
-- API Key 可以填在设置里（只保存在本机），也可以填写环境变量名，由插件运行时读取，Key 不落盘。
+
+### HTTP 请求与凭据
+
+- DeepSeek 的 Base URL 固定为 `https://api.deepseek.com`。OpenAI Compatible 使用填写的 Base URL，只移除末尾的 `/`，不会自动补 `/v1`。
+- 分析调用 `POST {BaseUrl}/chat/completions`，请求包含模型、system 和 user 消息、`stream: false`、`max_tokens: 4096` 和 `response_format: {"type":"json_object"}`。HTTP 400 的响应文字提及 `response_format` 时移除该字段重试一次，两次调用共用请求超时。
+- 报告取自 `choices[0].message.content`。`finish_reason` 为 `length` 时提示输出被截断。
+- 填写环境变量名后，Key 取自该变量。变量未设置或为空时提示缺少配置。未填写变量名时读取本机 `EditorPrefs`，可在设置页清除保存的 Key。
+- Key 通过 `Authorization: Bearer` 发送，避免进入提示词、工程文件、日志和导出报告。HTTP 错误只显示状态码及本地提示。
 
 ### 首版不做
 
