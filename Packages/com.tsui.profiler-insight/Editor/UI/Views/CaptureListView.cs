@@ -12,7 +12,8 @@ namespace Tsui.ProfilerInsight.UI.Views
         private readonly MultiColumnListView list;
         private readonly List<CaptureRecord> rows;
 
-        public CaptureListView(MultiColumnListView list, IReadOnlyList<CaptureRecord> records, Action<CaptureRecord> exportJson)
+        public CaptureListView(MultiColumnListView list, IReadOnlyList<CaptureRecord> records, Action<CaptureRecord> exportJson,
+            Func<CaptureRecord, AIAnalysisStatus> analysisStatus)
         {
             this.list = list;
             rows = records.ToList();
@@ -21,7 +22,12 @@ namespace Tsui.ProfilerInsight.UI.Views
             BindCell("duration", record => InsightViewLayout.Milliseconds(record.PeakDurationMs), true);
             BindCell("frames", record => record.FrameCount.ToString(CultureInfo.InvariantCulture), true);
             BindCell("source", record => record.Source == CaptureSource.Manual ? "Manual" : "Auto");
-            BindCell("ai", record => record.HasAIReport ? "Done" : string.Empty);
+            BindCell("ai", record => analysisStatus(record).State switch
+            {
+                AIAnalysisState.Running => "Running",
+                AIAnalysisState.Failed => "Failed",
+                _ => record.HasAIReport ? "Done" : string.Empty
+            });
             list.itemsSource = rows;
             list.selectionChanged += _ => SelectionChanged?.Invoke(SelectedRecord);
             list.columnSortingChanged += () => RefreshRows(SelectedRecord);

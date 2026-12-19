@@ -1,0 +1,293 @@
+using System;
+using System.Collections.Generic;
+using System.IO;
+using System.Linq;
+using System.Threading;
+using NUnit.Framework;
+using Tsui.ProfilerInsight.AI;
+
+namespace Tsui.ProfilerInsight.Tests.AI
+{
+    internal sealed class CliProviderTests
+    {
+        private string directory;
+
+        [SetUp]
+        public void SetUp()
+        {
+            directory = Path.Combine(Path.GetTempPath(), "ProfilerInsight-Tests-" + Guid.NewGuid().ToString("N"));
+            Directory.CreateDirectory(directory);
+        }
+
+        [TearDown]
+        public void TearDown()
+        {
+            Directory.Delete(directory, recursive: true);
+        }
+
+        [TestCase("simple", "simple")]
+        [TestCase("two words", "\"two words\"")]
+        [TestCase("a\"b", "\"a\\\"b\"")]
+        [TestCase("dir\\path\\", "dir\\path\\")]
+        [TestCase("dir with space\\", "\"dir with space\\\\\"")]
+        [TestCase("a\\\"b", "\"a\\\\\\\"b\"")]
+        [TestCase("", "\"\"")]
+        public void NativeArgumentQuoting(string argument, string expected)
+        {
+            Assert.That(CliProcessRunner.QuoteArgument(argument), Is.EqualTo(expected));
+        }
+
+        [Test]
+        public void LocatorUsesOverrideThenPathThenCommonDirectories()
+        {
+            var windows = Environment.OSVersion.Platform == PlatformID.Win32NT;
+            var extension = windows ? ".EXE" : string.Empty;
+            var configured = MakeFile("override" + extension);
+            var preferred = MakeFile("preferred/claude" + extension);
+            var fallback = MakeFile("common/claude" + extension);
+            var locator = new CliExecutableLocator(windows, Path.GetDirectoryName(preferred), null,
+                new[] { Path.GetDirectoryName(fallback) });
+
+            Assert.That(locator.Find("claude", configured), Is.EqualTo(configured));
+            Assert.That(locator.Find("claude", Path.Combine(directory, "missing")), Is.EqualTo(preferred));
+            File.Delete(preferred);
+            Assert.That(locator.Find("claude", null), Is.EqualTo(fallback));
+            Assert.That(locator.Find("codex", null), Is.Null);
+        }
+
+        [Test]
+        public void WindowsLocatorHonorsPathExtensionOrder()
+        {
+            var batch = MakeFile("npm/codex.CMD");
+            var native = MakeFile("npm/codex.EXE");
+            var locator = new CliExecutableLocator(true, Path.GetDirectoryName(batch), ".CMD;.EXE", Array.Empty<string>());
+
+            Assert.That(locator.Find("codex", null), Is.EqualTo(batch));
+            File.Delete(batch);
+            Assert.That(locator.Find("codex", null), Is.EqualTo(native));
+        }
+
+        [Test]
+        public void WindowsBatchRunnerSeparatesCommandTextFromArgumentValues()
+        {
+            if (Environment.OSVersion.Platform != PlatformID.Win32NT)
+                Assert.Ignore("This launch mode is specific to Windows.");
+            var executable = MakeFile("npm tools/codex.cmd");
+            const string model = "example %PATH% & model";
+            var launch = CliProcessRunner.CreateStartInfo(executable, new[] { "--model", model, "" }, directory);
+
+            Assert.That(Path.GetFileName(launch.FileName), Is.EqualTo("cmd.exe"));
+            Assert.That(launch.Arguments, Does.StartWith("/d /v:off /s /c").And.Not.Contain(model));
+            Assert.That(launch.EnvironmentVariables["PINSIGHT_CLI_ARG_0"], Is.EqualTo(executable));
+            Assert.That(launch.EnvironmentVariables["PINSIGHT_CLI_ARG_2"], Is.EqualTo(model));
+            Assert.That(launch.RedirectStandardInput && launch.RedirectStandardOutput && launch.RedirectStandardError, Is.True);
+        }
+
+        [TestCase("claude.exe", "chosen-model", true)]
+        [TestCase("claude.cmd", "", false)]
+        [TestCase("claude.bat", null, false)]
+        public void ClaudeSendsPromptOverStdinAndOnlyUsesSchemaForNativeCli(string binary, string model, bool expectsSchema)
+        {
+            var executable = MakeFile(binary);
+            string workingDirectory = null;
+            var runner = new FakeCliRunner(call =>
+            {
+                workingDirectory = call.Directory;
+                Assert.That(call.Executable, Is.EqualTo(executable));
+                Assert.That(call.Input, Is.EqualTo("profile prompt"));
+                Assert.That(call.Timeout, Is.EqualTo(TimeSpan.FromSeconds(180)));
+                Assert.That(call.Arguments.Take(3), Is.EqualTo(new[] { "-p", "--output-format", "json" }));
+                Assert.That(call.Arguments, Does.Contain("--no-session-persistence").And.Contain("--strict-mcp-config")
+                    .And.Contain("--disable-slash-commands").And.Contain("dontAsk"));
+                Assert.That(After(call.Arguments, "--tools"), Is.Empty);
+                Assert.That(call.Arguments.Contains("--json-schema"), Is.EqualTo(expectsSchema));
+                Assert.That(call.Arguments.Contains("--model"), Is.EqualTo(!string.IsNullOrEmpty(model)));
+                if (expectsSchema)
+                {
+                    Assert.That(After(call.Arguments, "--model"), Is.EqualTo(model));
+                    Assert.That(After(call.Arguments, "--json-schema"), Is.EqualTo(AnalysisReportParser.Schema));
+                }
+                var settings = Path.Combine(call.Directory, After(call.Arguments, "--settings"));
+                Assert.That(File.ReadAllText(settings), Does.Contain("\"disableAllHooks\":true"));
+                return new CliProcessResult(0, "{\"is_error\":false,\"structured_output\":" + AnalysisTestData.ValidReport + "}");
+            });
+            var provider = new ClaudeCliProvider(Locator(), runner, executable);
+
+            Assert.That(provider.Request("profile prompt", model, TimeSpan.FromSeconds(180), CancellationToken.None),
+                Is.EqualTo(AnalysisTestData.ValidReport));
+            Assert.That(Directory.Exists(workingDirectory), Is.False);
+        }
+
+        [TestCase("gpt-model")]
+        [TestCase("")]
+        public void CodexReadsReportFileAndPassesSchemaModelAndStdin(string model)
+        {
+            var executable = MakeFile("codex.cmd");
+            string workingDirectory = null;
+            var runner = new FakeCliRunner(call =>
+            {
+                workingDirectory = call.Directory;
+                Assert.That(call.Executable, Is.EqualTo(executable));
+                Assert.That(call.Arguments.First(), Is.EqualTo("exec"));
+                Assert.That(call.Arguments.Last(), Is.EqualTo("-"));
+                Assert.That(call.Input, Is.EqualTo("profile prompt"));
+                Assert.That(call.Arguments, Does.Contain("--ephemeral").And.Contain("--skip-git-repo-check").And.Contain("--ignore-user-config"));
+                Assert.That(After(call.Arguments, "-s"), Is.EqualTo("read-only"));
+                Assert.That(call.Arguments.Contains("--model"), Is.EqualTo(model.Length != 0));
+                if (model.Length != 0)
+                    Assert.That(After(call.Arguments, "--model"), Is.EqualTo(model));
+                var schema = Path.Combine(call.Directory, After(call.Arguments, "--output-schema"));
+                Assert.That(File.ReadAllText(schema), Is.EqualTo(AnalysisReportParser.Schema));
+                File.WriteAllText(Path.Combine(call.Directory, After(call.Arguments, "--output-last-message")), AnalysisTestData.ValidReport);
+                return new CliProcessResult(0, "unrelated stdout");
+            });
+            var provider = new CodexCliProvider(Locator(), runner, executable);
+
+            Assert.That(provider.Request("profile prompt", model, TimeSpan.FromSeconds(180), CancellationToken.None),
+                Is.EqualTo(AnalysisTestData.ValidReport));
+            Assert.That(Directory.Exists(workingDirectory), Is.False);
+        }
+
+        [TestCase(AIChannel.ClaudeCli, "claude auth login")]
+        [TestCase(AIChannel.CodexCli, "codex login")]
+        public void BothCliProvidersCheckInstalledAndSignedInStatus(AIChannel channel, string command)
+        {
+            var claude = channel == AIChannel.ClaudeCli;
+            var runner = new FakeCliRunner(call => throw new AssertionException("No CLI should run when the executable is missing."));
+            Assert.That(Create(channel, runner, null).GetStatus(CancellationToken.None).Availability, Is.EqualTo(AIAvailability.NotInstalled));
+
+            var binary = MakeFile(channel.ToString());
+            var statusCode = 0;
+            runner = new FakeCliRunner(call =>
+            {
+                Assert.That(call.Arguments, Is.EqualTo(claude ? new[] { "auth", "status", "--json" } : new[] { "login", "status" }));
+                Assert.That(call.Timeout, Is.EqualTo(TimeSpan.FromSeconds(10)));
+                Assert.That(call.Input, Is.Null);
+                return claude
+                    ? new CliProcessResult(statusCode, statusCode == 0 ? "{\"loggedIn\":true}" : "{\"loggedIn\":false}")
+                    : new CliProcessResult(statusCode, stderr: statusCode == 0 ? "Logged in using ChatGPT" : "Not logged in");
+            });
+
+            var provider = Create(channel, runner, binary);
+            Assert.That(provider.GetStatus(CancellationToken.None).Availability, Is.EqualTo(AIAvailability.Available));
+            statusCode = 1;
+            var status = provider.GetStatus(CancellationToken.None);
+            Assert.That(status.Availability, Is.EqualTo(AIAvailability.NotSignedIn));
+            Assert.That(status.Message, Does.Contain(command));
+        }
+
+        [TestCase(AIChannel.ClaudeCli)]
+        [TestCase(AIChannel.CodexCli)]
+        public void BothCliProvidersReportExitTimeoutAndCancellation(AIChannel channel)
+        {
+            var binary = MakeFile(channel.ToString());
+            var timeout = TimeSpan.FromSeconds(2);
+            var runner = new FakeCliRunner(_ => new CliProcessResult(7, stderr: "private CLI diagnostic"));
+            var provider = Create(channel, runner, binary);
+            Assert.That(Assert.Throws<AIProviderException>(() => provider.Request("p", null, timeout, CancellationToken.None)).Message,
+                Does.Contain("exited with code 7").And.Not.Contain("private CLI diagnostic"));
+
+            provider = Create(channel, new FakeCliRunner(_ => throw new TimeoutException()), binary);
+            Assert.That(Assert.Throws<AIProviderException>(() => provider.Request("p", null, timeout, CancellationToken.None)).Message,
+                Does.Contain("timed out"));
+
+            using var cancellation = new CancellationTokenSource();
+            provider = Create(channel, new FakeCliRunner(call =>
+            {
+                cancellation.Cancel();
+                Assert.That(call.Cancellation, Is.EqualTo(cancellation.Token));
+                call.Cancellation.ThrowIfCancellationRequested();
+                return null;
+            }), binary);
+            Assert.Throws<OperationCanceledException>(() => provider.Request("p", null, timeout, cancellation.Token));
+        }
+
+        [TestCase("{\"is_error\":true,\"result\":\"private error\"}", "reported an analysis error")]
+        [TestCase("[{\"type\":\"result\",\"is_error\":true,\"subtype\":\"error_max_structured_output_retries\"}]", "output schema")]
+        [TestCase("{\"is_error\":false}", "no report")]
+        [TestCase("plain output", "unrecognized JSON response")]
+        public void ClaudeRejectsCliErrorsAndMissingReports(string output, string expected)
+        {
+            var provider = Create(AIChannel.ClaudeCli, new FakeCliRunner(_ => new CliProcessResult(0, output)), MakeFile("claude"));
+            Assert.That(Assert.Throws<AIProviderException>(() => provider.Request("p", null, TimeSpan.FromSeconds(1), CancellationToken.None)).Message,
+                Does.Contain(expected).And.Not.Contain("private error"));
+        }
+
+        [Test]
+        public void ClaudeReadsResultTextFromBatchWrapperAndStructuredOutputFromArray()
+        {
+            const string invalidReport = "{\"title\":\"incomplete\"}";
+            var output = "{\"result\":\"{\\\"title\\\":\\\"incomplete\\\"}\"}";
+            var provider = Create(AIChannel.ClaudeCli, new FakeCliRunner(_ => new CliProcessResult(0, output)), MakeFile("claude.cmd"));
+            var raw = provider.Request("p", null, TimeSpan.FromSeconds(1), CancellationToken.None);
+            Assert.That(raw, Is.EqualTo(invalidReport));
+            Assert.Throws<AIProviderException>(() => AnalysisReportParser.Parse(raw));
+
+            output = "[{\"type\":\"system\"},{\"type\":\"result\",\"structured_output\":" + AnalysisTestData.ValidReport + "}]";
+            Assert.That(provider.Request("p", null, TimeSpan.FromSeconds(1), CancellationToken.None),
+                Is.EqualTo(AnalysisTestData.ValidReport));
+        }
+
+        [Test]
+        public void CodexRejectsMissingReportAndLeavesValidationToTheReportParser()
+        {
+            var binary = MakeFile("codex.cmd");
+            var provider = Create(AIChannel.CodexCli, new FakeCliRunner(_ => new CliProcessResult(0)), binary);
+            Assert.That(Assert.Throws<AIProviderException>(() => provider.Request("p", null, TimeSpan.FromSeconds(1), CancellationToken.None)).Message,
+                Does.Contain("did not write a report"));
+
+            provider = Create(AIChannel.CodexCli, new FakeCliRunner(call =>
+            {
+                File.WriteAllText(Path.Combine(call.Directory, After(call.Arguments, "--output-last-message")), "not a report");
+                return new CliProcessResult(0);
+            }), binary);
+            var raw = provider.Request("p", null, TimeSpan.FromSeconds(1), CancellationToken.None);
+            Assert.Throws<AIProviderException>(() => AnalysisReportParser.Parse(raw));
+        }
+
+        private string MakeFile(string relative)
+        {
+            var path = Path.GetFullPath(Path.Combine(directory, relative));
+            Directory.CreateDirectory(Path.GetDirectoryName(path));
+            File.WriteAllText(path, string.Empty);
+            return path;
+        }
+
+        private static CliExecutableLocator Locator()
+        {
+            return new CliExecutableLocator(false, string.Empty, null, Array.Empty<string>());
+        }
+
+        private static IAIProvider Create(AIChannel channel, ICliProcessRunner runner, string path)
+        {
+            return channel == AIChannel.ClaudeCli
+                ? (IAIProvider)new ClaudeCliProvider(Locator(), runner, path)
+                : new CodexCliProvider(Locator(), runner, path);
+        }
+
+        private static string After(IReadOnlyList<string> arguments, string flag)
+        {
+            var index = Array.IndexOf(arguments.ToArray(), flag);
+            Assert.That(index, Is.GreaterThanOrEqualTo(0), flag);
+            return arguments[index + 1];
+        }
+
+        private sealed class FakeCliRunner : ICliProcessRunner
+        {
+            private readonly Func<(string Executable, IReadOnlyList<string> Arguments, string Input, string Directory,
+                TimeSpan Timeout, CancellationToken Cancellation), CliProcessResult> run;
+
+            public FakeCliRunner(Func<(string Executable, IReadOnlyList<string> Arguments, string Input, string Directory,
+                TimeSpan Timeout, CancellationToken Cancellation), CliProcessResult> run)
+            {
+                this.run = run;
+            }
+
+            public CliProcessResult Run(string executable, IReadOnlyList<string> arguments, string input,
+                string workingDirectory, TimeSpan timeout, CancellationToken cancellation)
+            {
+                return run((executable, arguments, input, workingDirectory, timeout, cancellation));
+            }
+        }
+    }
+}

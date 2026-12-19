@@ -1,3 +1,4 @@
+using Tsui.ProfilerInsight.AI;
 using Tsui.ProfilerInsight.Core;
 using Tsui.ProfilerInsight.Detection;
 using UnityEditor;
@@ -20,6 +21,12 @@ namespace Tsui.ProfilerInsight.Settings
         [SerializeField] private int maxRecords = ProfilerInsightDataProvider.DefaultMaxRecords;
         [SerializeField] private int maxSessions = ProfilerInsightDataProvider.DefaultMaxSessions;
         [SerializeField] private string dataDirectory = DefaultDataDirectory;
+        [SerializeField] private AIChannel defaultAIChannel = AIChannel.Auto;
+        [SerializeField] private string claudeExecutablePath;
+        [SerializeField] private string claudeModel;
+        [SerializeField] private string codexExecutablePath;
+        [SerializeField] private string codexModel;
+        [SerializeField] private int aiRequestTimeoutSeconds = 180;
 
         public bool MonitoringEnabled
         {
@@ -30,6 +37,13 @@ namespace Tsui.ProfilerInsight.Settings
         public int MaxRecords => maxRecords;
         public int MaxSessions => maxSessions;
         public string DataDirectory => string.IsNullOrWhiteSpace(dataDirectory) ? DefaultDataDirectory : dataDirectory;
+        public string ClaudeExecutablePath => claudeExecutablePath;
+        public string CodexExecutablePath => codexExecutablePath;
+
+        public AIAnalysisOptions GetAIAnalysisOptions()
+        {
+            return new AIAnalysisOptions(defaultAIChannel, claudeModel, codexModel, aiRequestTimeoutSeconds);
+        }
 
         public DetectionSettings GetDetectionSettings()
         {

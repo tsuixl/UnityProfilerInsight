@@ -2,6 +2,7 @@ using System;
 using System.Collections.Generic;
 using System.Globalization;
 using System.Linq;
+using Tsui.ProfilerInsight.AI;
 using Tsui.ProfilerInsight.Analysis;
 using Tsui.ProfilerInsight.Detection;
 using Tsui.ProfilerInsight.Models;
@@ -20,6 +21,10 @@ namespace Tsui.ProfilerInsight.Core
         private readonly int maxRecords;
         private readonly int maxSessions;
         private readonly InsightStorage storage;
+        private readonly AIAnalysisService ai;
+        private readonly Dictionary<CaptureRecord, AIAnalysisReport> memoryReports =
+            new Dictionary<CaptureRecord, AIAnalysisReport>();
+        private readonly Dictionary<CaptureRecord, string> analysisErrors = new Dictionary<CaptureRecord, string>();
         private readonly Dictionary<string, SessionIndex> sessions = new Dictionary<string, SessionIndex>(StringComparer.Ordinal);
         private readonly LinkedList<(CaptureRecord Record, FrameAnalysis Analysis)> recentAnalyses =
             new LinkedList<(CaptureRecord, FrameAnalysis)>();
@@ -28,20 +33,25 @@ namespace Tsui.ProfilerInsight.Core
         private SessionIndex current;
         private SessionIndex viewed;
         private bool historyLoaded;
+        private CaptureRecord analyzing;
+        private string analysisMessage;
 
         public ProfilerInsightDataProvider(IProfilerDataSource source, int maxRecords = DefaultMaxRecords,
-            InsightStorage storage = null, int maxSessions = DefaultMaxSessions, string resumeSessionId = null)
+            InsightStorage storage = null, int maxSessions = DefaultMaxSessions, string resumeSessionId = null,
+            AIAnalysisService ai = null)
         {
             this.source = source;
             this.maxRecords = Math.Max(0, maxRecords);
             this.maxSessions = Math.Max(1, maxSessions);
             this.storage = storage;
+            this.ai = ai;
             viewed = current = ResumeSession(resumeSessionId) ?? CreateSession();
             sessions.Add(current.Id, current);
             source.Reset += OnReset;
         }
 
         public event Action RecordsChanged;
+        public event Action<CaptureRecord> AnalysisStateChanged;
         internal event Action CurrentSessionChanged;
 
         public IReadOnlyList<CaptureRecord> Records => viewed.Records;
@@ -58,7 +68,8 @@ namespace Tsui.ProfilerInsight.Core
         internal string CurrentSessionId => current.Id;
         internal bool CaptureSuppressed { get; set; }
         public string ViewedSessionId => viewed.Id;
-        public bool CanRequestAnalysis => false;
+        public bool CanRequestAnalysis => ai != null;
+        public bool IsAnalysisRunning => ai?.IsRunning == true;
 
         public void ViewSession(string sessionId)
         {
@@ -167,9 +178,12 @@ namespace Tsui.ProfilerInsight.Core
             {
                 foreach (var evicted in removed)
                 {
-                    RemoveCachedAnalysis(evicted);
+                    ForgetRecord(evicted);
                     if (current.Records.Count > 0 && (evicted != record || existing != null))
+                    {
                         storage?.DeleteSnapshot(evicted);
+                        storage?.DeleteReport(evicted);
+                    }
                 }
             }
 
@@ -204,17 +218,105 @@ namespace Tsui.ProfilerInsight.Core
 
         public AIAnalysisReport GetReport(CaptureRecord record)
         {
-            return null;
+            if (!TryGetRecordSession(record, out _))
+                return null;
+            if (storage == null)
+                return memoryReports.TryGetValue(record, out var memoryReport) ? memoryReport : null;
+
+            // 报告先于索引写入。中断后仍可从独立报告文件恢复。
+            var report = storage.ReadReport(record);
+            record.HasAIReport = report != null;
+            return report;
         }
 
-        public AIAnalysisReport RequestAnalysis(CaptureRecord record)
+        public AIAnalysisStatus GetAnalysisStatus(CaptureRecord record)
         {
-            throw new NotSupportedException();
+            if (record == null)
+                return default;
+            if (record == analyzing)
+                return new AIAnalysisStatus(AIAnalysisState.Running, analysisMessage);
+            return analysisErrors.TryGetValue(record, out var error)
+                ? new AIAnalysisStatus(AIAnalysisState.Failed, error)
+                : default;
+        }
+
+        public void RequestAnalysis(CaptureRecord record)
+        {
+            if (ai == null || ai.IsRunning || !TryGetRecordSession(record, out _))
+                return;
+
+            var frame = GetAnalysis(record);
+            if (frame == null)
+            {
+                analysisErrors[record] = "This frame snapshot is missing or unreadable.";
+                AnalysisStateChanged?.Invoke(record);
+                return;
+            }
+
+            if (!ai.TryStart(record, frame, message =>
+                {
+                    analysisMessage = message;
+                    AnalysisStateChanged?.Invoke(record);
+                },
+                (report, error) => CompleteAnalysis(record, report, error)))
+                return;
+
+            analyzing = record;
+            analysisMessage = ai.InitialMessage;
+            analysisErrors.Remove(record);
+            AnalysisStateChanged?.Invoke(record);
+        }
+
+        public void CancelAnalysis()
+        {
+            if (ai?.Cancel() != true)
+                return;
+            analysisMessage = "Canceling AI analysis…";
+            AnalysisStateChanged?.Invoke(analyzing);
+        }
+
+        internal void ProcessAnalysisCallbacks()
+        {
+            ai?.ProcessCallbacks();
+        }
+
+        private void CompleteAnalysis(CaptureRecord record, AIAnalysisReport report, string error)
+        {
+            analyzing = null;
+            analysisMessage = null;
+            if (TryGetRecordSession(record, out var session))
+            {
+                if (report != null)
+                {
+                    if (storage == null)
+                        memoryReports[record] = report;
+                    if (storage == null || storage.WriteReport(record, report))
+                    {
+                        record.HasAIReport = true;
+                        storage?.WriteSession(session);
+                    }
+                    else
+                        error = "Could not save the AI report. Check the Profiler Insight data directory.";
+                }
+
+                if (error != null)
+                    analysisErrors[record] = error;
+            }
+
+            AnalysisStateChanged?.Invoke(record);
+        }
+
+        private bool TryGetRecordSession(CaptureRecord record, out SessionIndex session)
+        {
+            session = null;
+            return record?.SessionId != null && sessions.TryGetValue(record.SessionId, out session) &&
+                session.Records.Contains(record);
         }
 
         public void Dispose()
         {
             source.Reset -= OnReset;
+            ai?.Dispose();
         }
 
         private CaptureRecord FindRecord(long frameIndex)
@@ -351,7 +453,7 @@ namespace Tsui.ProfilerInsight.Core
                     viewed = current;
                 sessions.Remove(session.Id);
                 foreach (var record in session.Records)
-                    RemoveCachedAnalysis(record);
+                    ForgetRecord(record);
                 storage?.DeleteSession(session.Id);
             }
         }
@@ -371,6 +473,16 @@ namespace Tsui.ProfilerInsight.Core
                 return;
             recentAnalyses.Remove(cached);
             analyses.Remove(record);
+        }
+
+        private void ForgetRecord(CaptureRecord record)
+        {
+            RemoveCachedAnalysis(record);
+            memoryReports.Remove(record);
+            analysisErrors.Remove(record);
+            record.HasAIReport = false;
+            if (record == analyzing)
+                ai.Cancel();
         }
 
         private double GetTimeSeconds(FrameSnapshot snapshot, long firstFrameIndex)

@@ -1,4 +1,7 @@
+using System;
 using System.Collections.Generic;
+using System.IO;
+using System.Text;
 using Tsui.ProfilerInsight.Models;
 using UnityEditor;
 using UnityEngine;
@@ -8,7 +11,7 @@ namespace Tsui.ProfilerInsight.UI.Views
 {
     internal sealed class AIReportView
     {
-        private const string PreviewTooltip = "Not available in this preview.";
+        private Button reanalyze;
 
         public AIReportView(ScrollView element)
         {
@@ -17,13 +20,26 @@ namespace Tsui.ProfilerInsight.UI.Views
 
         public ScrollView Element { get; }
 
-        public void Bind(AIAnalysisReport report)
+        public void Bind(AIAnalysisReport report, AIAnalysisStatus status, Action cancel, Action retry)
         {
+            reanalyze = null;
             Element.Clear();
             Element.scrollOffset = Vector2.zero;
+            if (status.State == AIAnalysisState.Running)
+            {
+                Element.Add(new HelpBox(status.Message, HelpBoxMessageType.Info));
+                var controls = new VisualElement();
+                controls.AddToClassList("insight-report-actions");
+                controls.Add(new Button(cancel) { name = "cancel-analysis", text = "Cancel" });
+                Element.Add(controls);
+            }
+            else if (status.State == AIAnalysisState.Failed)
+                Element.Add(new HelpBox(status.Message, HelpBoxMessageType.Error));
+
             if (report == null)
             {
-                Element.Add(new HelpBox("No AI analysis for this frame yet. Click Analyze with AI.", HelpBoxMessageType.Info));
+                if (status.State == AIAnalysisState.None)
+                    Element.Add(new HelpBox("No AI analysis for this frame yet. Click Analyze with AI.", HelpBoxMessageType.Info));
                 return;
             }
 
@@ -38,9 +54,18 @@ namespace Tsui.ProfilerInsight.UI.Views
             var actions = new VisualElement();
             actions.AddToClassList("insight-report-actions");
             actions.Add(new Button(() => EditorGUIUtility.systemCopyBuffer = report.ToMarkdown()) { text = "Copy Report" });
-            actions.Add(CreateDisabledButton("Export Markdown"));
-            actions.Add(CreateDisabledButton("Re-analyze"));
+            actions.Add(new Button(() => ExportMarkdown(report)) { name = "export-markdown", text = "Export Markdown" });
+            reanalyze = new Button(retry) { name = "reanalyze", text = "Re-analyze" };
+            actions.Add(reanalyze);
             Element.Add(actions);
+        }
+
+        public void SetRetryAvailable(bool enabled, string tooltip)
+        {
+            if (reanalyze == null)
+                return;
+            reanalyze.SetEnabled(enabled);
+            reanalyze.tooltip = tooltip;
         }
 
         private void AddSection(string title, IEnumerable<string> lines, bool bulletList = false)
@@ -52,7 +77,7 @@ namespace Tsui.ProfilerInsight.UI.Views
 
         private Label AddText(string text, bool bold = false)
         {
-            var label = new Label(text);
+            var label = new Label(text) { enableRichText = false };
             label.AddToClassList("insight-report-text");
             if (bold)
                 label.style.unityFontStyleAndWeight = FontStyle.Bold;
@@ -60,11 +85,21 @@ namespace Tsui.ProfilerInsight.UI.Views
             return label;
         }
 
-        private static Button CreateDisabledButton(string text)
+        private static void ExportMarkdown(AIAnalysisReport report)
         {
-            var button = new Button { text = text, tooltip = PreviewTooltip };
-            button.SetEnabled(false);
-            return button;
+            var name = FormattableString.Invariant($"ProfilerInsight-Frame-{report.FrameIndex}");
+            var path = EditorUtility.SaveFilePanel("Export Markdown", string.Empty, name, "md");
+            if (string.IsNullOrEmpty(path))
+                return;
+            try
+            {
+                File.WriteAllText(path, report.ToMarkdown(), new UTF8Encoding(false));
+            }
+            catch (Exception error) when (error is IOException || error is UnauthorizedAccessException ||
+                error is ArgumentException || error is NotSupportedException)
+            {
+                EditorUtility.DisplayDialog("Could Not Export Markdown", "Check that the selected file can be written.", "OK");
+            }
         }
     }
 }

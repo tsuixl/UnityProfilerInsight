@@ -73,12 +73,13 @@ namespace Tsui.ProfilerInsight.UI.Views
             Element.Q<VisualElement>("capture-detail").Add(CaptureDetail.Element);
             CaptureDetail.GoToFrameRequested += index => GoToFrameRequested?.Invoke(index);
 
-            captureList = new CaptureListView(Element.Q<MultiColumnListView>("capture-list"), data.Records, ExportJson);
-            CaptureDetail.AnalysisCompleted += captureList.RefreshReport;
+            captureList = new CaptureListView(Element.Q<MultiColumnListView>("capture-list"), data.Records, ExportJson,
+                data.GetAnalysisStatus);
             captureList.SelectionChanged += BindCapture;
             captureList.SelectFirst();
             BindCapture(captureList.SelectedRecord);
             data.RecordsChanged += OnRecordsChanged;
+            data.AnalysisStateChanged += OnAnalysisStateChanged;
         }
 
         public VisualElement Element { get; }
@@ -88,6 +89,7 @@ namespace Tsui.ProfilerInsight.UI.Views
         public void Dispose()
         {
             data.RecordsChanged -= OnRecordsChanged;
+            data.AnalysisStateChanged -= OnAnalysisStateChanged;
             monitor?.UnregisterValueChangedCallback(OnMonitoringChanged);
         }
 
@@ -113,6 +115,7 @@ namespace Tsui.ProfilerInsight.UI.Views
 
             captureList.Select(record);
             BindCapture(record);
+            CaptureDetail.ShowEvidence();
         }
 
         internal void RefreshControls()
@@ -140,6 +143,14 @@ namespace Tsui.ProfilerInsight.UI.Views
         {
             UpdateCaptureVisibility(record);
             CaptureDetail.Bind(record);
+            if (record != null)
+                captureList.RefreshReport(record);
+        }
+
+        private void OnAnalysisStateChanged(CaptureRecord record)
+        {
+            CaptureDetail.RefreshAnalysis(record);
+            captureList.RefreshReport(record);
         }
 
         private void UpdateCaptureVisibility(CaptureRecord record)

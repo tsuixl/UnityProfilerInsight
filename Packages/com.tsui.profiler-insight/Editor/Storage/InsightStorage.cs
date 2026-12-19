@@ -114,6 +114,34 @@ namespace Tsui.ProfilerInsight.Storage
             Enqueue(SnapshotPath(SessionPath(record.SessionId), record.Id), null, false);
         }
 
+        public bool WriteReport(CaptureRecord record, AIAnalysisReport report)
+        {
+            var path = ReportPath(SessionPath(record.SessionId), record.Id);
+            return Write(path, () =>
+            {
+                if (report.FrameIndex != record.PeakFrame)
+                    throw new InvalidDataException("The report frame does not match its capture record.");
+                return InsightBinaryFormat.WriteReport(report);
+            });
+        }
+
+        public AIAnalysisReport ReadReport(CaptureRecord record)
+        {
+            var directory = SessionPath(record.SessionId);
+            return Read(directory, ReportPath(directory, record.Id), reader =>
+            {
+                var report = InsightBinaryFormat.ReadReport(reader);
+                if (report.FrameIndex != record.PeakFrame)
+                    throw new InvalidDataException("The report frame does not match its capture record.");
+                return report;
+            });
+        }
+
+        public void DeleteReport(CaptureRecord record)
+        {
+            Enqueue(ReportPath(SessionPath(record.SessionId), record.Id), null, false);
+        }
+
         public void DeleteSession(string id)
         {
             Enqueue(SessionPath(id), null, true);
@@ -151,15 +179,22 @@ namespace Tsui.ProfilerInsight.Storage
             return Path.Combine(directory, recordId.ToString(CultureInfo.InvariantCulture) + ".pinsight");
         }
 
-        private void Write(string path, Func<byte[]> serialize)
+        private static string ReportPath(string directory, int recordId)
+        {
+            return Path.Combine(directory, recordId.ToString(CultureInfo.InvariantCulture) + ".report.pinsight");
+        }
+
+        private bool Write(string path, Func<byte[]> serialize)
         {
             try
             {
                 Enqueue(path, serialize(), false);
+                return true;
             }
             catch (Exception error) when (IsFileError(error))
             {
                 Warn(path, error);
+                return false;
             }
         }
 

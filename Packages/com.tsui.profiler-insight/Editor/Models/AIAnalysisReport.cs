@@ -15,8 +15,35 @@ namespace Tsui.ProfilerInsight.Models
         public string Inference { get; set; }
         public IReadOnlyList<string> Suggestions { get; set; } = Array.Empty<string>();
         public string Verification { get; set; }
+        public string ProviderName { get; set; }
+        public string ModelName { get; set; }
+        public DateTime GeneratedAtUtc { get; set; }
 
-        public string Summary => $"Severity: {Severity}    Confidence: {Confidence}    Frame {FrameIndex.ToString(CultureInfo.InvariantCulture)}";
+        public string Summary => $"Severity: {Severity}    Confidence: {Confidence}    Frame {FrameIndex.ToString(CultureInfo.InvariantCulture)}" +
+            (string.IsNullOrEmpty(ProviderName) ? string.Empty : $"    {ProviderName} · {ModelName}");
+
+        internal string ValidationError()
+        {
+            if (string.IsNullOrWhiteSpace(Title) || string.IsNullOrWhiteSpace(Inference) || string.IsNullOrWhiteSpace(Verification))
+                return "Title, inference, and verification must each contain text.";
+            if (!IsLevel(Severity) || !IsLevel(Confidence))
+                return "Severity and confidence must each be low, medium, or high.";
+            if (!IsTextList(Evidence) || !IsTextList(Suggestions))
+                return "Evidence and suggestions must each contain 1 to 8 non-empty strings.";
+            return null;
+        }
+
+        private static bool IsLevel(string value) => value == "low" || value == "medium" || value == "high";
+
+        private static bool IsTextList(IReadOnlyList<string> items)
+        {
+            if (items == null || items.Count < 1 || items.Count > 8)
+                return false;
+            foreach (var item in items)
+                if (string.IsNullOrWhiteSpace(item))
+                    return false;
+            return true;
+        }
 
         public string ToMarkdown()
         {

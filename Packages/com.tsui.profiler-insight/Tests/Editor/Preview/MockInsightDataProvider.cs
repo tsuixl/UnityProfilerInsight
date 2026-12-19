@@ -21,6 +21,8 @@ namespace Tsui.ProfilerInsight.Tests.Preview
         };
         private readonly Dictionary<CaptureRecord, FrameAnalysis> analyses = new Dictionary<CaptureRecord, FrameAnalysis>();
         private readonly Dictionary<CaptureRecord, AIAnalysisReport> reports = new Dictionary<CaptureRecord, AIAnalysisReport>();
+        private readonly Dictionary<CaptureRecord, string> errors = new Dictionary<CaptureRecord, string>();
+        private CaptureRecord analyzing;
 
         public MockInsightDataProvider(bool withSampleRecords = true)
         {
@@ -38,9 +40,11 @@ namespace Tsui.ProfilerInsight.Tests.Preview
             });
 
             RequestAnalysis(records[4]);
+            CompleteAnalysis();
         }
 
         public event Action RecordsChanged;
+        public event Action<CaptureRecord> AnalysisStateChanged;
         public IReadOnlyList<CaptureRecord> Records => ViewedSessionId == CurrentId ? (IReadOnlyList<CaptureRecord>)records : history;
         public IReadOnlyList<SessionInfo> Sessions => new[]
         {
@@ -49,6 +53,7 @@ namespace Tsui.ProfilerInsight.Tests.Preview
         };
         public string ViewedSessionId { get; private set; } = CurrentId;
         public bool CanRequestAnalysis => true;
+        public bool IsAnalysisRunning => analyzing != null;
         public Func<CaptureRecord, bool> FrameAvailability { get; set; } = _ => true;
         public bool SnapshotAvailable { get; set; } = true;
 
@@ -112,18 +117,59 @@ namespace Tsui.ProfilerInsight.Tests.Preview
 
         public AIAnalysisReport GetReport(CaptureRecord record)
         {
-            return reports.TryGetValue(record, out var report) ? report : null;
+            return record != null && reports.TryGetValue(record, out var report) ? report : null;
         }
 
-        public AIAnalysisReport RequestAnalysis(CaptureRecord record)
+        public AIAnalysisStatus GetAnalysisStatus(CaptureRecord record)
         {
+            if (record != null && record == analyzing)
+                return new AIAnalysisStatus(AIAnalysisState.Running, "Analyzing with Mock CLI…");
+            return record != null && errors.TryGetValue(record, out var error)
+                ? new AIAnalysisStatus(AIAnalysisState.Failed, error)
+                : default;
+        }
+
+        public void RequestAnalysis(CaptureRecord record)
+        {
+            if (IsAnalysisRunning || record == null)
+                return;
+            analyzing = record;
+            errors.Remove(record);
+            AnalysisStateChanged?.Invoke(record);
+        }
+
+        public void CancelAnalysis()
+        {
+            var record = analyzing;
+            if (record == null)
+                return;
+            analyzing = null;
+            AnalysisStateChanged?.Invoke(record);
+        }
+
+        public void FailAnalysis(string error)
+        {
+            if (analyzing == null)
+                return;
+            errors[analyzing] = error;
+            CancelAnalysis();
+        }
+
+        public void CompleteAnalysis()
+        {
+            var record = analyzing;
+            if (record == null)
+                return;
             var frame = GetAnalysis(record);
             var report = new AIAnalysisReport
             {
                 FrameIndex = frame.FrameIndex,
                 Title = "Enemy spawning coincides with a CPU spike",
-                Severity = frame.FrameMs >= 50 ? "High" : "Medium",
-                Confidence = "Medium",
+                Severity = frame.FrameMs >= 50 ? "high" : "medium",
+                Confidence = "medium",
+                ProviderName = "Mock CLI",
+                ModelName = "Preview model",
+                GeneratedAtUtc = new DateTime(2026, 12, 20, 12, 0, 0, DateTimeKind.Utc),
                 Evidence = new[]
                 {
                     FormattableString.Invariant($"The main thread took {frame.FrameMs:F1} ms against a {frame.BaselineMs:F1} ms baseline."),
@@ -141,9 +187,7 @@ namespace Tsui.ProfilerInsight.Tests.Preview
 
             reports[record] = report;
             record.HasAIReport = true;
-            RecordsChanged?.Invoke();
-
-            return report;
+            CancelAnalysis();
         }
 
         private static CaptureRecord CreateRecord(int id, double time, long start, long end, long peak, double duration,

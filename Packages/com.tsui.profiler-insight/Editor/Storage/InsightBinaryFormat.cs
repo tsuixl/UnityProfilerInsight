@@ -13,6 +13,7 @@ namespace Tsui.ProfilerInsight.Storage
         private const byte Version = 1;
         private const byte SessionType = 1;
         private const byte SnapshotType = 2;
+        private const byte ReportType = 3;
         private const int MaxNodes = 20000;
         private const int MaxMarkerNameBytes = 1024 * 1024;
         // 采集与界面都使用有限深度的调用树。
@@ -185,6 +186,71 @@ namespace Tsui.ProfilerInsight.Storage
             var remaining = MaxNodes;
             frame.Roots = ReadNodes(reader, names, 1, ref remaining);
             return frame;
+        }
+
+        public static byte[] WriteReport(AIAnalysisReport report)
+        {
+            ValidateReport(report);
+            return Write(ReportType, writer =>
+            {
+                writer.Write(report.FrameIndex);
+                writer.Write(report.GeneratedAtUtc.Ticks);
+                WriteString(writer, report.ProviderName);
+                WriteString(writer, report.ModelName);
+                WriteString(writer, report.Title);
+                WriteString(writer, report.Severity);
+                WriteString(writer, report.Confidence);
+                WriteReportList(writer, report.Evidence);
+                WriteString(writer, report.Inference);
+                WriteReportList(writer, report.Suggestions);
+                WriteString(writer, report.Verification);
+            });
+        }
+
+        public static AIAnalysisReport ReadReport(BinaryReader reader)
+        {
+            ReadHeader(reader, ReportType);
+            var report = new AIAnalysisReport
+            {
+                FrameIndex = reader.ReadInt64(),
+                GeneratedAtUtc = new DateTime(reader.ReadInt64(), DateTimeKind.Utc),
+                ProviderName = ReadString(reader, MaxMarkerNameBytes),
+                ModelName = ReadString(reader, MaxMarkerNameBytes),
+                Title = ReadString(reader, MaxMarkerNameBytes),
+                Severity = ReadString(reader, 6),
+                Confidence = ReadString(reader, 6),
+                Evidence = ReadReportList(reader),
+                Inference = ReadString(reader, MaxMarkerNameBytes),
+                Suggestions = ReadReportList(reader),
+                Verification = ReadString(reader, MaxMarkerNameBytes)
+            };
+            ValidateReport(report);
+            return report;
+        }
+
+        private static void ValidateReport(AIAnalysisReport report)
+        {
+            var error = report.ValidationError();
+            if (error != null)
+                throw new InvalidDataException(error);
+            if (report.FrameIndex < 0 || report.GeneratedAtUtc.Kind != DateTimeKind.Utc ||
+                string.IsNullOrWhiteSpace(report.ProviderName) || string.IsNullOrWhiteSpace(report.ModelName))
+                throw new InvalidDataException("Invalid report metadata.");
+        }
+
+        private static void WriteReportList(BinaryWriter writer, IReadOnlyList<string> items)
+        {
+            writer.Write(items.Count);
+            foreach (var item in items)
+                WriteString(writer, item);
+        }
+
+        private static string[] ReadReportList(BinaryReader reader)
+        {
+            var items = new string[ReadCount(reader, 8, sizeof(int))];
+            for (var index = 0; index < items.Length; index++)
+                items[index] = ReadString(reader, MaxMarkerNameBytes);
+            return items;
         }
 
         private static byte[] Write(byte type, Action<BinaryWriter> write)

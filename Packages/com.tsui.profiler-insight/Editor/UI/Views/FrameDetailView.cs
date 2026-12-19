@@ -81,11 +81,15 @@ namespace Tsui.ProfilerInsight.UI.Views
 
         public VisualElement Element { get; }
         public event Action<long> GoToFrameRequested;
-        public event Action<CaptureRecord> AnalysisCompleted;
 
         public void Bind(CaptureRecord capture)
         {
             Bind(capture, capture == null ? null : data.GetAnalysis(capture));
+        }
+
+        internal void ShowEvidence()
+        {
+            ShowAnalysis(false);
         }
 
         public void Refresh(CaptureRecord capture)
@@ -114,17 +118,15 @@ namespace Tsui.ProfilerInsight.UI.Views
             record = capture;
             frame = analysis;
             UpdateGoToFrameAvailability();
-            analyze.SetEnabled(frame != null && data.CanRequestAnalysis);
-            analyze.tooltip = data.CanRequestAnalysis ? string.Empty : "AI analysis is not available yet.";
             InsightViewLayout.SetVisible(hierarchyTruncated, frame?.IsTruncated == true);
             InsightViewLayout.SetVisible(frameEditorLoop, frame?.EditorLoopMs > 0);
             InsightViewLayout.SetVisible(frameMetrics, frame != null);
             InsightViewLayout.SetVisible(snapshotUnavailable, record != null && frame == null);
             evidenceTab.SetEnabled(frame != null);
-            analysisTab.SetEnabled(frame != null);
+            analysisTab.SetEnabled(record != null);
             showAllMarkers = false;
-            ShowAnalysis(false);
-            reportView.Bind(record == null ? null : data.GetReport(record));
+            ShowAnalysis(record != null && (analysisTab.value || frame == null && record.HasAIReport));
+            RefreshAnalysis(record);
             UpdateMarkerRows();
             hierarchy.ClearSelection();
             hierarchy.CollapseAll();
@@ -160,13 +162,26 @@ namespace Tsui.ProfilerInsight.UI.Views
 
         internal void RequestAnalysis()
         {
-            if (record == null || frame == null || !data.CanRequestAnalysis)
+            if (record == null || !analyze.enabledSelf)
                 return;
 
-            var report = data.RequestAnalysis(record);
-            reportView.Bind(report);
             ShowAnalysis(true);
-            AnalysisCompleted?.Invoke(record);
+            data.RequestAnalysis(record);
+        }
+
+        internal void RefreshAnalysis(CaptureRecord changed)
+        {
+            if (record == changed)
+                reportView.Bind(record == null ? null : data.GetReport(record), data.GetAnalysisStatus(record),
+                    data.CancelAnalysis, RequestAnalysis);
+
+            var enabled = frame != null && data.CanRequestAnalysis && !data.IsAnalysisRunning;
+            var tooltip = data.IsAnalysisRunning ? "An AI analysis is already running." :
+                !data.CanRequestAnalysis ? "AI analysis is not available yet." :
+                frame == null ? "This frame snapshot is missing or unreadable." : string.Empty;
+            analyze.SetEnabled(enabled);
+            analyze.tooltip = tooltip;
+            reportView.SetRetryAvailable(enabled, tooltip);
         }
 
         internal void ToggleMarkerCount()
@@ -180,7 +195,7 @@ namespace Tsui.ProfilerInsight.UI.Views
             evidenceTab.SetValueWithoutNotify(!showAnalysis);
             analysisTab.SetValueWithoutNotify(showAnalysis);
             InsightViewLayout.SetVisible(evidenceView, frame != null && !showAnalysis);
-            InsightViewLayout.SetVisible(reportView.Element, frame != null && showAnalysis);
+            InsightViewLayout.SetVisible(reportView.Element, record != null && showAnalysis);
         }
 
         private void UpdateMarkerRows()

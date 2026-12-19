@@ -1,6 +1,7 @@
 using System;
 using System.Collections.Generic;
 using System.IO;
+using Tsui.ProfilerInsight.AI;
 using Tsui.ProfilerInsight.Capture;
 using Tsui.ProfilerInsight.Detection;
 using Tsui.ProfilerInsight.Profiler;
@@ -27,15 +28,16 @@ namespace Tsui.ProfilerInsight.Core
 
         public InsightSession(IProfilerDataSource source, DetectionSettings detectionSettings, int maxRecords,
             bool monitoringEnabled, InsightStorage storage = null,
-            int maxSessions = ProfilerInsightDataProvider.DefaultMaxSessions, string resumeSessionId = null)
+            int maxSessions = ProfilerInsightDataProvider.DefaultMaxSessions, string resumeSessionId = null,
+            AIAnalysisService ai = null)
         {
             this.source = source;
             this.storage = storage;
-            data = new ProfilerInsightDataProvider(source, maxRecords, storage, maxSessions, resumeSessionId);
+            data = new ProfilerInsightDataProvider(source, maxRecords, storage, maxSessions, resumeSessionId, ai);
             monitor = new FrameMonitor(source, detectionSettings, monitoringEnabled);
             monitor.StutterDetected += pending.Enqueue;
             monitor.SessionReset += pending.Clear;
-            EditorApplication.update += ProcessPendingStutter;
+            EditorApplication.update += Update;
         }
 
         public static InsightSession Current
@@ -46,9 +48,16 @@ namespace Tsui.ProfilerInsight.Core
                 {
                     var settings = InsightSettings.instance;
                     var storage = CreateStorage(settings.DataDirectory);
+                    var locator = new CliExecutableLocator();
+                    var runner = new CliProcessRunner();
+                    var ai = new AIAnalysisService(new IAIProvider[]
+                    {
+                        new ClaudeCliProvider(locator, runner, settings.ClaudeExecutablePath),
+                        new CodexCliProvider(locator, runner, settings.CodexExecutablePath)
+                    }, settings.GetAIAnalysisOptions());
                     current = new InsightSession(new UnityProfilerDataSource(), settings.GetDetectionSettings(),
                         settings.MaxRecords, !suppressCurrentForTests && settings.MonitoringEnabled, storage,
-                        settings.MaxSessions, SessionState.GetString(SessionStateKey, string.Empty)) { settings = settings };
+                        settings.MaxSessions, SessionState.GetString(SessionStateKey, string.Empty), ai) { settings = settings };
                     current.data.CaptureSuppressed = suppressCurrentForTests;
                     current.data.CurrentSessionChanged += SaveCurrentSessionId;
                     SaveCurrentSessionId();
@@ -102,7 +111,7 @@ namespace Tsui.ProfilerInsight.Core
                 return;
 
             disposed = true;
-            EditorApplication.update -= ProcessPendingStutter;
+            EditorApplication.update -= Update;
             monitor.StutterDetected -= pending.Enqueue;
             monitor.SessionReset -= pending.Clear;
             monitor.Dispose();
@@ -116,6 +125,12 @@ namespace Tsui.ProfilerInsight.Core
         {
             if (pending.Count > 0)
                 data.CaptureStutter(pending.Dequeue());
+        }
+
+        private void Update()
+        {
+            ProcessPendingStutter();
+            data.ProcessAnalysisCallbacks();
         }
 
         [InitializeOnLoadMethod]

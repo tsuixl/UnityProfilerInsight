@@ -1,0 +1,101 @@
+using System;
+using System.Collections.Generic;
+using System.IO;
+using System.Threading;
+using UnityEngine;
+
+namespace Tsui.ProfilerInsight.AI
+{
+    internal sealed class ClaudeCliProvider : CliAIProvider
+    {
+        private const string SettingsFile = "claude-settings.json";
+
+        public ClaudeCliProvider(CliExecutableLocator locator, ICliProcessRunner runner, string configuredPath = null)
+            : base(locator, runner, "claude", configuredPath, "claude auth login", "auth", "status", "--json")
+        {
+        }
+
+        public override AIChannel Channel => AIChannel.ClaudeCli;
+        public override string DisplayName => "Claude Code CLI";
+
+        protected override bool ReadLoginStatus(CliProcessResult result)
+        {
+            try
+            {
+                var fields = JsonFields.ReadObject(result.Stdout);
+                if (fields.TryGetValue("loggedIn", out var loggedIn))
+                {
+                    if (loggedIn == "false")
+                        return false;
+                    if (loggedIn == "true" && result.ExitCode == 0)
+                        return true;
+                }
+            }
+            catch (FormatException)
+            {
+            }
+
+            EnsureSuccess(result);
+            throw new AIProviderException("Claude Code CLI returned an unreadable sign-in status. Run claude auth status in a terminal.");
+        }
+
+        protected override string RequestInDirectory(string executable, string prompt, string model, string directory,
+            TimeSpan timeout, CancellationToken cancellation)
+        {
+            File.WriteAllText(Path.Combine(directory, SettingsFile), "{\"disableAllHooks\":true}", CliProcessRunner.Utf8);
+            var arguments = new List<string> { "-p", "--output-format", "json" };
+            if (!CliExecutableLocator.IsBatchScript(executable))
+                arguments.AddRange(new[] { "--json-schema", AnalysisReportParser.Schema });
+            AddModel(arguments, model);
+            arguments.AddRange(new[]
+            {
+                "--tools", "", "--disable-slash-commands", "--no-session-persistence", "--strict-mcp-config",
+                "--permission-mode", "dontAsk", "--setting-sources", "", "--settings", SettingsFile
+            });
+
+            var result = Run(executable, arguments, prompt, directory, timeout, cancellation);
+            string structured = null;
+            string reportText = null;
+            var output = result.Stdout.Trim();
+            try
+            {
+                var messages = output.StartsWith("[", StringComparison.Ordinal)
+                    ? JsonFields.ReadArray(output)
+                    : new List<string> { output };
+                foreach (var message in messages)
+                {
+                    var fields = JsonFields.ReadObject(message);
+                    if (fields.TryGetValue("is_error", out var failed) && failed == "true")
+                    {
+                        if (fields.TryGetValue("subtype", out var subtype) && subtype == "\"error_max_structured_output_retries\"")
+                            throw new AIProviderException("Claude Code CLI could not generate a report that matched the output schema.");
+                        throw new AIProviderException("Claude Code CLI reported an analysis error. Check the CLI in a terminal and try again.");
+                    }
+
+                    if (fields.TryGetValue("structured_output", out var payload) && payload != "null")
+                        structured = payload;
+                    if (fields.TryGetValue("result", out var text) && text[0] == '"')
+                        reportText = JsonUtility.FromJson<ResultEnvelope>(message)?.result;
+                }
+            }
+            catch (Exception error) when (error is FormatException || error is ArgumentException)
+            {
+                EnsureSuccess(result);
+                throw new AIProviderException("Claude Code CLI returned an unrecognized JSON response.");
+            }
+
+            EnsureSuccess(result);
+            if (structured != null)
+                return structured;
+            if (!string.IsNullOrWhiteSpace(reportText))
+                return reportText;
+            throw new AIProviderException("Claude Code CLI returned no report.");
+        }
+
+        [Serializable]
+        private sealed class ResultEnvelope
+        {
+            public string result;
+        }
+    }
+}

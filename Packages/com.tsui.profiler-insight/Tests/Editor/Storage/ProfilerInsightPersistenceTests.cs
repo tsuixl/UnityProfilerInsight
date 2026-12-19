@@ -3,10 +3,12 @@ using System.Collections.Generic;
 using System.IO;
 using System.Linq;
 using NUnit.Framework;
+using Tsui.ProfilerInsight.AI;
 using Tsui.ProfilerInsight.Core;
 using Tsui.ProfilerInsight.Detection;
 using Tsui.ProfilerInsight.Models;
 using Tsui.ProfilerInsight.Storage;
+using Tsui.ProfilerInsight.Tests.AI;
 using Tsui.ProfilerInsight.Tests.Core;
 
 namespace Tsui.ProfilerInsight.Tests.Storage
@@ -28,6 +30,127 @@ namespace Tsui.ProfilerInsight.Tests.Storage
         {
             if (Directory.Exists(root))
                 Directory.Delete(root, recursive: true);
+        }
+
+        [Test]
+        public void AIReportIsStoredIndexedAndOverwrittenOnlyAfterSuccessfulAnalysis()
+        {
+            var source = new TestProfilerDataSource();
+            source.AddFrame(4, 70, 1250);
+            var output = AnalysisTestData.ValidReport;
+            var fake = new TestAIProvider { Analyze = (_, _, _, _) => output };
+            string sessionId;
+            using (var storage = new InsightStorage(root, warnings.Add))
+            using (var original = new ProfilerInsightDataProvider(source, storage: storage, ai: CreateAI(fake)))
+            {
+                var record = original.CaptureFrame(4);
+                sessionId = record.SessionId;
+                Assert.That(original.CanRequestAnalysis, Is.True);
+                original.RequestAnalysis(record);
+                Assert.That(original.GetAnalysisStatus(record).State, Is.EqualTo(AIAnalysisState.Running));
+
+                AIAnalysisServiceTests.PumpUntil(() => !original.IsAnalysisRunning, original.ProcessAnalysisCallbacks);
+                Assert.That(original.GetReport(record).Title, Is.EqualTo("CPU spike"));
+                Assert.That(record.HasAIReport, Is.True);
+
+                output = "invalid report";
+                original.RequestAnalysis(record);
+                AIAnalysisServiceTests.PumpUntil(() => !original.IsAnalysisRunning, original.ProcessAnalysisCallbacks);
+                Assert.That(original.GetAnalysisStatus(record).State, Is.EqualTo(AIAnalysisState.Failed));
+                Assert.That(original.GetAnalysisStatus(record).Message, Does.Contain("Invalid AI report"));
+                Assert.That(original.GetReport(record).Title, Is.EqualTo("CPU spike"));
+
+                output = AnalysisTestData.ValidReport.Replace("CPU spike", "New report");
+                original.RequestAnalysis(record);
+                AIAnalysisServiceTests.PumpUntil(() => !original.IsAnalysisRunning, original.ProcessAnalysisCallbacks);
+                storage.Flush();
+                Assert.That(storage.ReadSession(sessionId).Records.Single().HasAIReport, Is.True);
+                Assert.That(File.Exists(Path.Combine(SessionPath(sessionId), "1.report.pinsight")), Is.True);
+            }
+
+            using var reopenedStorage = new InsightStorage(root, warnings.Add);
+            using var reopened = new ProfilerInsightDataProvider(source, storage: reopenedStorage);
+            reopened.ViewSession(sessionId);
+            var restored = reopened.Records.Single();
+            Assert.That(reopened.GetReport(restored).Title, Is.EqualTo("New report"));
+            Assert.That(restored.HasAIReport, Is.True);
+            Assert.That(warnings, Is.Empty);
+        }
+
+        [Test]
+        public void TrimmingARecordDeletesItsReport()
+        {
+            var source = new TestProfilerDataSource();
+            source.AddFrame(4, 70, 1250);
+            source.AddFrame(5, 80, 1350);
+            using var storage = new InsightStorage(root, warnings.Add);
+            using var provider = new ProfilerInsightDataProvider(source, maxRecords: 1, storage: storage,
+                ai: CreateAI(new TestAIProvider()));
+
+            provider.CaptureStutter(new StutterSegment(4, 4, 4, 70, 0, false));
+            var record = provider.Records.Single();
+            provider.RequestAnalysis(record);
+            AIAnalysisServiceTests.PumpUntil(() => !provider.IsAnalysisRunning, provider.ProcessAnalysisCallbacks);
+            storage.Flush();
+            var reportPath = Path.Combine(SessionPath(record.SessionId), "1.report.pinsight");
+            Assert.That(File.Exists(reportPath), Is.True);
+
+            provider.CaptureStutter(new StutterSegment(5, 5, 5, 80, 0, false));
+            storage.Flush();
+
+            Assert.That(provider.Records.Single().PeakFrame, Is.EqualTo(5));
+            Assert.That(File.Exists(reportPath), Is.False);
+            Assert.That(storage.ReadReport(record), Is.Null);
+            Assert.That(warnings, Is.Empty);
+        }
+
+        [Test]
+        public void AIReportIsAvailableInMemoryWithoutStorage()
+        {
+            var source = new TestProfilerDataSource();
+            source.AddFrame(6, 60, 1600);
+            using var provider = new ProfilerInsightDataProvider(source, ai: CreateAI(new TestAIProvider()));
+            var record = provider.CaptureFrame(6);
+            provider.RequestAnalysis(record);
+
+            AIAnalysisServiceTests.PumpUntil(() => !provider.IsAnalysisRunning, provider.ProcessAnalysisCallbacks);
+
+            Assert.That(record.HasAIReport, Is.True);
+            Assert.That(provider.GetReport(record).FrameIndex, Is.EqualTo(6));
+        }
+
+        [Test]
+        public void ReopenedProviderRecoversTheReportWhenItsIndexFlagIsStale()
+        {
+            var source = new TestProfilerDataSource();
+            source.AddFrame(4, 70, 1250);
+            string sessionId;
+            using (var storage = new InsightStorage(root, warnings.Add))
+            using (var original = new ProfilerInsightDataProvider(source, storage: storage))
+            {
+                var record = original.CaptureFrame(4);
+                sessionId = record.SessionId;
+                var report = AnalysisReportParser.Parse(AnalysisTestData.ValidReport);
+                report.FrameIndex = record.PeakFrame;
+                report.ProviderName = "Claude Code CLI";
+                report.ModelName = "CLI default";
+                report.GeneratedAtUtc = DateTime.UtcNow;
+                Assert.That(storage.WriteReport(record, report), Is.True);
+            }
+
+            using var reader = new InsightStorage(root, warnings.Add);
+            using var reopened = new ProfilerInsightDataProvider(source, storage: reader);
+            reopened.ViewSession(sessionId);
+            var restored = reopened.Records.Single();
+            Assert.That(restored.HasAIReport, Is.False);
+            Assert.That(reopened.GetReport(restored).Title, Is.EqualTo("CPU spike"));
+            Assert.That(restored.HasAIReport, Is.True);
+            Assert.That(warnings, Is.Empty);
+        }
+
+        private static AIAnalysisService CreateAI(TestAIProvider provider)
+        {
+            return new AIAnalysisService(new[] { provider }, new AIAnalysisOptions(AIChannel.Auto, "test-model"));
         }
 
         [Test]

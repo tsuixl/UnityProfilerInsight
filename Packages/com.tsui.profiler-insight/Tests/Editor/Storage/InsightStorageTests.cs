@@ -4,8 +4,10 @@ using System.Globalization;
 using System.IO;
 using System.Linq;
 using NUnit.Framework;
+using Tsui.ProfilerInsight.AI;
 using Tsui.ProfilerInsight.Models;
 using Tsui.ProfilerInsight.Storage;
+using Tsui.ProfilerInsight.Tests.AI;
 using UnityEngine;
 
 namespace Tsui.ProfilerInsight.Tests.Storage
@@ -30,6 +32,47 @@ namespace Tsui.ProfilerInsight.Tests.Storage
         {
             if (Directory.Exists(root))
                 Directory.Delete(root, recursive: true);
+        }
+
+        [Test]
+        public void ReportRoundTripsThroughStorageAndCanBeDeleted()
+        {
+            var record = CreateSession().Records.Single();
+            var report = AnalysisReportParser.Parse(AnalysisTestData.ValidReport);
+            report.FrameIndex = record.PeakFrame;
+            report.ProviderName = "Claude Code CLI";
+            report.ModelName = "Example model";
+            report.GeneratedAtUtc = new DateTime(2026, 12, 20, 12, 0, 0, DateTimeKind.Utc);
+            using (var writer = new InsightStorage(root, warnings.Add))
+                Assert.That(writer.WriteReport(record, report), Is.True);
+
+            using var reader = new InsightStorage(root, warnings.Add);
+            var restored = reader.ReadReport(record);
+            Assert.That(restored, Is.Not.Null);
+            Assert.That(restored.ToMarkdown(), Is.EqualTo(report.ToMarkdown()));
+            Assert.That(restored.GeneratedAtUtc, Is.EqualTo(report.GeneratedAtUtc));
+            Assert.That(restored.GeneratedAtUtc.Kind, Is.EqualTo(DateTimeKind.Utc));
+            reader.DeleteReport(record);
+            reader.Flush();
+            Assert.That(reader.ReadReport(record), Is.Null);
+            Assert.That(warnings, Is.Empty);
+        }
+
+        [TestCase(false)]
+        [TestCase(true)]
+        public void CorruptOrUnsupportedReportIsIgnoredWithAWarning(bool unsupportedVersion)
+        {
+            var record = CreateSession().Records.Single();
+            var name = record.Id.ToString(CultureInfo.InvariantCulture) + ".report.pinsight";
+            Directory.CreateDirectory(sessionDirectory);
+            var bytes = unsupportedVersion ? new byte[] { 0x50, 0x49, 0x4E, 0x53, 3, 255 } : new byte[] { 0 };
+            File.WriteAllBytes(Path.Combine(sessionDirectory, name), bytes);
+            using var storage = new InsightStorage(root, warnings.Add);
+
+            Assert.That(storage.ReadReport(record), Is.Null);
+            Assert.That(warnings.Single(), Does.Contain(name));
+            if (unsupportedVersion)
+                Assert.That(warnings.Single(), Does.Contain("Unsupported file format version"));
         }
 
         [Test]

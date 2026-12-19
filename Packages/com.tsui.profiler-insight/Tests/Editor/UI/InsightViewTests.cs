@@ -126,10 +126,45 @@ namespace Tsui.ProfilerInsight.Tests.UI
 
             detail.RequestAnalysis();
 
-            var report = data.GetReport(record);
             Assert.That(detail.Element.Q<ToolbarToggle>("analysis-tab").value, Is.True);
+            Assert.That(reportView.Q<HelpBox>().text, Does.Contain("Mock CLI"));
+            Assert.That(reportView.Q<Button>("cancel-analysis"), Is.Not.Null);
+            Assert.That(detail.Element.Q<ToolbarButton>("analyze").enabledSelf, Is.False);
+            Assert.That(detail.Element.Q<ToolbarButton>("analyze").tooltip, Does.Contain("already running"));
+            Assert.That(data.GetReport(record), Is.Null);
+
+            data.CompleteAnalysis();
+
+            var report = data.GetReport(record);
             Assert.That(reportView.Q<Label>("report-title").text, Is.EqualTo(report.Title));
+            Assert.That(reportView.Q<Button>("export-markdown").enabledSelf, Is.True);
+            Assert.That(reportView.Q<Button>("reanalyze").enabledSelf, Is.True);
             Assert.That(record.HasAIReport, Is.True);
+        }
+
+        [Test]
+        public void FailureAndRunningStateFollowTheSelectedRecord()
+        {
+            var data = new MockInsightDataProvider();
+            using var root = CreateRoot(data);
+            var detail = root.CaptureDetail;
+            var report = detail.Element.Q<ScrollView>("report-view");
+            var analyze = detail.Element.Q<ToolbarButton>("analyze");
+            var list = root.Element.Q<MultiColumnListView>("capture-list");
+            detail.RequestAnalysis();
+
+            list.SetSelection(1);
+            Assert.That(report.Q<HelpBox>().text, Does.Contain("No AI analysis"));
+            Assert.That(analyze.enabledSelf, Is.False);
+            data.FailAnalysis("The CLI timed out.");
+            Assert.That(report.Q<HelpBox>().text, Does.Contain("No AI analysis"));
+            Assert.That(analyze.enabledSelf, Is.True);
+
+            list.SetSelection(0);
+            Assert.That(report.Q<HelpBox>().messageType, Is.EqualTo(HelpBoxMessageType.Error));
+            Assert.That(report.Q<HelpBox>().text, Is.EqualTo("The CLI timed out."));
+            Assert.That(report.Q<Label>("report-title"), Is.Null);
+            Assert.That(detail.Element.Q<ToolbarToggle>("analysis-tab").value, Is.True);
         }
 
         [Test]
@@ -204,6 +239,7 @@ namespace Tsui.ProfilerInsight.Tests.UI
             root.AnalyzeSelectedFrame();
             var record = data.Records.Last();
             root.CaptureDetail.RequestAnalysis();
+            data.CompleteAnalysis();
             var report = data.GetReport(record);
             Assert.That(report, Is.Not.Null);
             Assert.That(root.CaptureDetail.Element.Q<ToolbarToggle>("analysis-tab").value, Is.True);
