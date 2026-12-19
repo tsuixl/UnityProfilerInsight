@@ -11,52 +11,58 @@ namespace Tsui.ProfilerInsight.Preview
         private const double BaselineMs = 16.2;
         private const double ReferenceFrameMs = 86.4;
 
-        private readonly Dictionary<long, AIAnalysisReport> reports = new Dictionary<long, AIAnalysisReport>();
+        private readonly List<CaptureRecord> records;
+        private readonly Dictionary<CaptureRecord, AIAnalysisReport> reports = new Dictionary<CaptureRecord, AIAnalysisReport>();
 
         public MockInsightDataProvider()
         {
-            Events = new[]
+            records = new List<CaptureRecord>
             {
-                CreateEvent(1, 12.1, 710, 710, 710, 54.8),
-                CreateEvent(2, 19.7, 1167, 1168, 1168, 69.3),
-                CreateEvent(3, 24.5, 1441, 1443, 1442, 77.1),
-                CreateEvent(4, 28.9, 1685, 1685, 1685, 60.2),
-                CreateEvent(5, 33.4, 1941, 1943, 1942, ReferenceFrameMs),
-                CreateEvent(6, 34.6, 2010, 2011, 2010, 72.6)
+                CreateRecord(1, 12.1, 710, 710, 710, 54.8),
+                CreateRecord(2, 19.7, 1167, 1168, 1168, 69.3),
+                CreateRecord(3, 24.5, 1441, 1443, 1442, 77.1),
+                CreateRecord(4, 28.9, 1685, 1685, 1685, 60.2),
+                CreateRecord(5, 33.4, 1941, 1943, 1942, ReferenceFrameMs),
+                CreateRecord(6, 34.6, 2010, 2011, 2010, 72.6)
             };
 
-            RequestAnalysis(1942);
+            RequestAnalysis(records[4]);
         }
 
-        public IReadOnlyList<StutterEvent> Events { get; }
+        public IReadOnlyList<CaptureRecord> Records => records;
 
-        public FrameAnalysis GetEventAnalysis(StutterEvent stutter)
-        {
-            return CreateAnalysis(stutter.PeakFrame, stutter.PeakDurationMs, stutter.BaselineMs);
-        }
-
-        public FrameAnalysis GetFrameAnalysis(long frameIndex)
+        public CaptureRecord CaptureFrame(long frameIndex)
         {
             if (frameIndex < 0)
                 throw new ArgumentOutOfRangeException(nameof(frameIndex));
 
-            var stutter = Events.FirstOrDefault(item => item.PeakFrame == frameIndex);
-            return stutter != null
-                ? GetEventAnalysis(stutter)
-                : CreateAnalysis(frameIndex, 28.7 + frameIndex % 8 * 0.7, BaselineMs);
+            var existing = records.FirstOrDefault(record => record.PeakFrame == frameIndex);
+            if (existing != null)
+                return existing;
+
+            var duration = 28.7 + frameIndex % 8 * 0.7;
+            var manual = CreateRecord(records.Count + 1, frameIndex / 60.0, frameIndex, frameIndex, frameIndex,
+                duration, CaptureSource.Manual);
+            records.Add(manual);
+            return manual;
         }
 
-        public AIAnalysisReport GetReport(long frameIndex)
+        public FrameAnalysis GetAnalysis(CaptureRecord record)
         {
-            return reports.TryGetValue(frameIndex, out var report) ? report : null;
+            return CreateAnalysis(record.PeakFrame, record.PeakDurationMs, record.BaselineMs);
         }
 
-        public AIAnalysisReport RequestAnalysis(long frameIndex)
+        public AIAnalysisReport GetReport(CaptureRecord record)
         {
-            var frame = GetFrameAnalysis(frameIndex);
+            return reports.TryGetValue(record, out var report) ? report : null;
+        }
+
+        public AIAnalysisReport RequestAnalysis(CaptureRecord record)
+        {
+            var frame = GetAnalysis(record);
             var report = new AIAnalysisReport
             {
-                FrameIndex = frameIndex,
+                FrameIndex = frame.FrameIndex,
                 Title = "Enemy spawning coincides with a CPU spike",
                 Severity = frame.FrameMs >= 50 ? "High" : "Medium",
                 Confidence = "Medium",
@@ -75,18 +81,19 @@ namespace Tsui.ProfilerInsight.Preview
                 Verification = "Capture the same spawn wave and compare main-thread duration, Object.Instantiate calls, and GC Alloc."
             };
 
-            reports[frameIndex] = report;
-            foreach (var stutter in Events.Where(item => item.PeakFrame == frameIndex))
-                stutter.HasAIReport = true;
+            reports[record] = report;
+            record.HasAIReport = true;
 
             return report;
         }
 
-        private static StutterEvent CreateEvent(int id, double time, long start, long end, long peak, double duration)
+        private static CaptureRecord CreateRecord(int id, double time, long start, long end, long peak, double duration,
+            CaptureSource source = CaptureSource.Detected)
         {
-            return new StutterEvent
+            return new CaptureRecord
             {
                 Id = id,
+                Source = source,
                 TimeSeconds = time,
                 StartFrame = start,
                 EndFrame = end,

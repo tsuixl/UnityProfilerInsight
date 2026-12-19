@@ -7,27 +7,28 @@ using UnityEngine.UIElements;
 
 namespace Tsui.ProfilerInsight.UI.Views
 {
-    internal sealed class StutterListView
+    internal sealed class CaptureListView
     {
         private readonly MultiColumnListView list;
-        private readonly List<StutterEvent> rows;
+        private readonly List<CaptureRecord> rows;
 
-        public StutterListView(MultiColumnListView list, IReadOnlyList<StutterEvent> events)
+        public CaptureListView(MultiColumnListView list, IReadOnlyList<CaptureRecord> records)
         {
             this.list = list;
-            rows = events.ToList();
+            rows = records.ToList();
             InsightViewLayout.BindCell(list.columns["time"], index => FormatTime(rows[index].TimeSeconds), true);
-            InsightViewLayout.BindCell(list.columns["peak-frame"], index => rows[index].PeakFrame.ToString(CultureInfo.InvariantCulture), true);
+            InsightViewLayout.BindCell(list.columns["frame"], index => rows[index].PeakFrame.ToString(CultureInfo.InvariantCulture), true);
             InsightViewLayout.BindCell(list.columns["duration"], index => InsightViewLayout.Milliseconds(rows[index].PeakDurationMs), true);
             InsightViewLayout.BindCell(list.columns["frames"], index => rows[index].FrameCount.ToString(CultureInfo.InvariantCulture), true);
+            InsightViewLayout.BindCell(list.columns["source"], index => rows[index].Source == CaptureSource.Manual ? "Manual" : "Auto");
             InsightViewLayout.BindCell(list.columns["ai"], index => rows[index].HasAIReport ? "Done" : string.Empty);
             list.itemsSource = rows;
-            list.selectionChanged += _ => SelectionChanged?.Invoke(SelectedEvent);
-            list.columnSortingChanged += SortRows;
+            list.selectionChanged += _ => SelectionChanged?.Invoke(SelectedRecord);
+            list.columnSortingChanged += () => RefreshRows(SelectedRecord);
         }
 
-        public StutterEvent SelectedEvent => list.selectedItem as StutterEvent;
-        public event Action<StutterEvent> SelectionChanged;
+        public CaptureRecord SelectedRecord => list.selectedItem as CaptureRecord;
+        public event Action<CaptureRecord> SelectionChanged;
 
         public void SelectFirst()
         {
@@ -35,18 +36,23 @@ namespace Tsui.ProfilerInsight.UI.Views
                 list.SetSelectionWithoutNotify(new[] { 0 });
         }
 
-        public void RefreshReport(long frameIndex)
+        public void RefreshAndSelect(IReadOnlyList<CaptureRecord> records, CaptureRecord selected)
         {
-            for (var index = 0; index < rows.Count; index++)
-            {
-                if (rows[index].PeakFrame == frameIndex)
-                    list.RefreshItem(index);
-            }
+            rows.Clear();
+            rows.AddRange(records);
+            RefreshRows(selected);
+            list.ScrollToItem(list.selectedIndex);
         }
 
-        private void SortRows()
+        public void RefreshReport(CaptureRecord record)
         {
-            var selected = SelectedEvent;
+            var index = rows.IndexOf(record);
+            if (index >= 0)
+                list.RefreshItem(index);
+        }
+
+        private void RefreshRows(CaptureRecord selected)
+        {
             var sortedColumns = list.sortedColumns.ToArray();
             rows.Sort((left, right) =>
             {
@@ -69,8 +75,8 @@ namespace Tsui.ProfilerInsight.UI.Views
 
         private static string FormatTime(double timeSeconds)
         {
-            var time = TimeSpan.FromSeconds(timeSeconds);
-            return FormattableString.Invariant($"{(int)time.TotalMinutes:00}:{time.Seconds:00}.{time.Milliseconds / 100}");
+            var tenths = (long)(timeSeconds * 10);
+            return FormattableString.Invariant($"{tenths / 600:00}:{tenths / 10 % 60:00}.{tenths % 10}");
         }
     }
 }

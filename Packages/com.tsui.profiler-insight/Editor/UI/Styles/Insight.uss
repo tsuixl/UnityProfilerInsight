@@ -19,7 +19,7 @@
     align-self: center;
 }
 
-.insight-stutters-pane {
+.insight-captures-pane {
     min-width: 140px;
 }
 
@@ -29,10 +29,6 @@
 
 .insight-evidence-pane {
     min-height: 56px;
-}
-
-.insight-no-frame {
-    margin: 6px;
 }
 
 .insight-metrics {

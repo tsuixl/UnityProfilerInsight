@@ -5,10 +5,10 @@ namespace Tsui.ProfilerInsight.Core
 {
     internal interface IInsightDataProvider
     {
-        IReadOnlyList<StutterEvent> Events { get; }
-        FrameAnalysis GetEventAnalysis(StutterEvent stutter);
-        FrameAnalysis GetFrameAnalysis(long frameIndex);
-        AIAnalysisReport GetReport(long frameIndex);
-        AIAnalysisReport RequestAnalysis(long frameIndex);
+        IReadOnlyList<CaptureRecord> Records { get; }
+        CaptureRecord CaptureFrame(long frameIndex);
+        FrameAnalysis GetAnalysis(CaptureRecord record);
+        AIAnalysisReport GetReport(CaptureRecord record);
+        AIAnalysisReport RequestAnalysis(CaptureRecord record);
     }
 }

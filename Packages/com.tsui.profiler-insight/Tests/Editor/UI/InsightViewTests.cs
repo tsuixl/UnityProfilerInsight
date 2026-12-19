@@ -25,23 +25,28 @@ namespace Tsui.ProfilerInsight.Tests.UI
             InsightRootView root = null;
             Assert.DoesNotThrow(() => root = new InsightRootView(new MockInsightDataProvider()));
             Assert.That(root.Element, Is.Not.InstanceOf<HelpBox>());
-            Assert.That(root.Element.Q<MultiColumnListView>("stutter-list").columns.Count, Is.EqualTo(5));
-            Assert.That(root.Element.Query<MultiColumnTreeView>("hierarchy").ToList().Count, Is.EqualTo(2));
+            var columns = root.Element.Q<MultiColumnListView>("capture-list").columns;
+            Assert.That(columns.Select(column => column.title),
+                Is.EqualTo(new[] { "Time", "Frame", "Duration ms", "Frames", "Source", "AI" }));
+            Assert.That(columns.Where(column => column.sortable).Select(column => column.title),
+                Is.EqualTo(new[] { "Time", "Duration ms" }));
+            Assert.That(root.Element.Query<MultiColumnTreeView>("hierarchy").ToList().Count, Is.EqualTo(1));
+            Assert.That(root.Element.Q<Label>("session-summary").text, Is.EqualTo("6 stutters"));
         }
 
         [Test]
-        public void StutterListBindsFirstEventAndDetailsShowFullHierarchy()
+        public void CaptureListBindsFirstRecordAndDetailsShowFullHierarchy()
         {
             var data = new MockInsightDataProvider();
             var root = new InsightRootView(data);
-            var stutterList = root.Element.Q<MultiColumnListView>("stutter-list");
-            Assert.That(stutterList.itemsSource.Count, Is.EqualTo(data.Events.Count));
-            Assert.That(stutterList.selectedItem, Is.SameAs(data.Events[0]));
+            var captureList = root.Element.Q<MultiColumnListView>("capture-list");
+            Assert.That(captureList.itemsSource.Count, Is.EqualTo(data.Records.Count));
+            Assert.That(captureList.selectedItem, Is.SameAs(data.Records[0]));
 
-            var detail = root.StutterDetail;
+            var detail = root.CaptureDetail;
             var markers = detail.Element.Q<MultiColumnListView>("top-markers");
             var hierarchy = detail.Element.Q<MultiColumnTreeView>("hierarchy");
-            var analysis = data.GetEventAnalysis(data.Events[0]);
+            var analysis = data.GetAnalysis(data.Records[0]);
             Assert.That(markers.itemsSource.Count, Is.EqualTo(10));
             detail.ToggleMarkerCount();
             Assert.That(markers.itemsSource.Count, Is.EqualTo(analysis.TopMarkers.Count));
@@ -59,30 +64,124 @@ namespace Tsui.ProfilerInsight.Tests.UI
         {
             var data = new MockInsightDataProvider();
             var root = new InsightRootView(data);
-            var detail = root.StutterDetail;
+            var detail = root.CaptureDetail;
             var reportView = detail.Element.Q<ScrollView>("report-view");
-            var stutter = data.Events[0];
-            Assert.That(stutter.HasAIReport, Is.False);
+            var record = data.Records[0];
+            Assert.That(record.HasAIReport, Is.False);
             Assert.That(reportView.Q<HelpBox>().text, Is.EqualTo("No AI analysis for this frame yet. Click Analyze with AI."));
 
             detail.RequestAnalysis();
 
-            var report = data.GetReport(stutter.PeakFrame);
+            var report = data.GetReport(record);
             Assert.That(detail.Element.Q<ToolbarToggle>("analysis-tab").value, Is.True);
             Assert.That(reportView.Q<Label>("report-title").text, Is.EqualTo(report.Title));
-            Assert.That(stutter.HasAIReport, Is.True);
+            Assert.That(record.HasAIReport, Is.True);
         }
 
         [Test]
         public void MockTopMarkersAreOrderedByDescendingDelta()
         {
             var data = new MockInsightDataProvider();
-            var frames = data.Events.Select(data.GetEventAnalysis).Append(data.GetFrameAnalysis(long.MaxValue));
+            data.CaptureFrame(long.MaxValue);
+            var frames = data.Records.Select(data.GetAnalysis);
             foreach (var frame in frames)
             {
                 Assert.That(frame.TopMarkers.Count, Is.GreaterThanOrEqualTo(20));
                 Assert.That(frame.TopMarkers.Select(marker => marker.DeltaMs), Is.Ordered.Descending);
             }
+        }
+
+        [Test]
+        public void AnalyzeSelectedFrameButtonRequiresAProfilerSelection()
+        {
+            var data = new MockInsightDataProvider();
+            var root = new InsightRootView(data);
+            var button = root.Element.Q<ToolbarButton>("analyze-selected-frame");
+
+            Assert.That(button.text, Is.EqualTo("Analyze Selected Frame"));
+            Assert.That(button.enabledSelf, Is.False);
+            Assert.That(button.tooltip, Is.EqualTo("Select a frame in the Profiler first."));
+
+            root.SetSelectedFrame(2500);
+            Assert.That(button.enabledSelf, Is.True);
+            Assert.That(button.tooltip, Is.Empty);
+            Assert.That(data.Records.Count, Is.EqualTo(6));
+
+            root.SetSelectedFrame(-1);
+            Assert.That(button.enabledSelf, Is.False);
+            Assert.That(button.tooltip, Is.EqualTo("Select a frame in the Profiler first."));
+        }
+
+        [Test]
+        public void AnalyzingAnUnrecordedFrameAddsAndSelectsAManualRecord()
+        {
+            var data = new MockInsightDataProvider();
+            var root = new InsightRootView(data);
+            var list = root.Element.Q<MultiColumnListView>("capture-list");
+            list.sortColumnDescriptions.Add(new SortColumnDescription("duration", SortDirection.Ascending));
+
+            root.SetSelectedFrame(2500);
+            root.AnalyzeSelectedFrame();
+
+            Assert.That(data.Records.Count, Is.EqualTo(7));
+            var record = data.Records.Last();
+            Assert.That(record.Source, Is.EqualTo(CaptureSource.Manual));
+            Assert.That(record.StartFrame, Is.EqualTo(2500));
+            Assert.That(record.EndFrame, Is.EqualTo(2500));
+            Assert.That(record.PeakFrame, Is.EqualTo(2500));
+            Assert.That(list.itemsSource.Count, Is.EqualTo(data.Records.Count));
+            Assert.That(list.itemsSource.Cast<CaptureRecord>().Select(item => item.PeakDurationMs), Is.Ordered.Ascending);
+            Assert.That(list.selectedIndex, Is.Zero);
+            Assert.That(list.selectedItem, Is.SameAs(record));
+            Assert.That(root.Element.Q<Label>("session-summary").text, Is.EqualTo("6 stutters, 1 manual"));
+            Assert.That(root.CaptureDetail.Element.Q<Label>("frame-number").text, Is.EqualTo("Frame 2500"));
+            Assert.That(root.CaptureDetail.Element.Q<ToolbarToggle>("evidence-tab").value, Is.True);
+            Assert.That(record.HasAIReport, Is.False);
+            Assert.That(data.GetReport(record), Is.Null);
+        }
+
+        [Test]
+        public void AnalyzingTheSameManualFrameReselectsItAndReturnsToEvidence()
+        {
+            var data = new MockInsightDataProvider();
+            var root = new InsightRootView(data);
+            var list = root.Element.Q<MultiColumnListView>("capture-list");
+            root.SetSelectedFrame(2500);
+            root.AnalyzeSelectedFrame();
+            var record = data.Records.Last();
+            root.CaptureDetail.RequestAnalysis();
+            var report = data.GetReport(record);
+            Assert.That(report, Is.Not.Null);
+            Assert.That(root.CaptureDetail.Element.Q<ToolbarToggle>("analysis-tab").value, Is.True);
+
+            root.AnalyzeSelectedFrame();
+
+            Assert.That(data.Records.Count, Is.EqualTo(7));
+            Assert.That(list.itemsSource.Count, Is.EqualTo(7));
+            Assert.That(list.selectedItem, Is.SameAs(record));
+            Assert.That(root.CaptureDetail.Element.Q<ToolbarToggle>("evidence-tab").value, Is.True);
+            Assert.That(data.GetReport(record), Is.SameAs(report));
+        }
+
+        [Test]
+        public void AnalyzingADetectedPeakFrameSelectsItsExistingRecord()
+        {
+            var data = new MockInsightDataProvider();
+            var root = new InsightRootView(data);
+            var list = root.Element.Q<MultiColumnListView>("capture-list");
+            var record = data.Records.Single(item => item.PeakFrame == 1942);
+            var report = data.GetReport(record);
+            Assert.That(report, Is.Not.Null);
+
+            root.SetSelectedFrame(1942);
+            root.AnalyzeSelectedFrame();
+
+            Assert.That(data.Records.Count, Is.EqualTo(6));
+            Assert.That(list.itemsSource.Count, Is.EqualTo(6));
+            Assert.That(list.selectedItem, Is.SameAs(record));
+            Assert.That(record.Source, Is.EqualTo(CaptureSource.Detected));
+            Assert.That(root.CaptureDetail.Element.Q<Label>("frame-number").text, Is.EqualTo("Frame 1942"));
+            Assert.That(data.GetReport(record), Is.SameAs(report));
         }
     }
 }

@@ -1,4 +1,5 @@
 using System;
+using System.Linq;
 using Tsui.ProfilerInsight.Core;
 using Tsui.ProfilerInsight.Models;
 using UnityEditor;
@@ -15,13 +16,9 @@ namespace Tsui.ProfilerInsight.UI.Views
         internal const string StyleSheetPath = AssetPath + "Styles/Insight.uss";
 
         private readonly IInsightDataProvider data;
-        private readonly ToolbarToggle stuttersTab;
-        private readonly ToolbarToggle selectedFrameTab;
-        private readonly VisualElement stuttersView;
-        private readonly VisualElement selectedFrameView;
-        private readonly HelpBox noSelectedFrame;
-        private readonly StutterListView stutterList;
-        private readonly FrameDetailView selectedDetail;
+        private readonly ToolbarButton analyzeSelectedFrame;
+        private readonly Label sessionSummary;
+        private readonly CaptureListView captureList;
         private long selectedFrame = -1;
         private long firstAvailableFrame = -1;
         private long lastAvailableFrame = -1;
@@ -50,57 +47,49 @@ namespace Tsui.ProfilerInsight.UI.Views
             Element = mainLayout.Instantiate();
             Element.AddToClassList("insight-fill");
             Element.styleSheets.Add(styleSheet);
-            stuttersTab = Element.Q<ToolbarToggle>("stutters-tab");
-            selectedFrameTab = Element.Q<ToolbarToggle>("selected-frame-tab");
-            stuttersView = Element.Q<TwoPaneSplitView>("stutters-view");
-            selectedFrameView = Element.Q<VisualElement>("selected-frame-view");
-            noSelectedFrame = selectedFrameView.Q<HelpBox>("no-selected-frame");
+            analyzeSelectedFrame = Element.Q<ToolbarButton>("analyze-selected-frame");
+            analyzeSelectedFrame.clicked += AnalyzeSelectedFrame;
+            SetSelectedFrame(-1);
             Element.Q<ToolbarSpacer>("insight-spacer").flex = true;
-            Element.Q<Label>("session-summary").text = data.Events.Count == 1 ? "1 stutter" : $"{data.Events.Count} stutters";
+            sessionSummary = Element.Q<Label>("session-summary");
+            UpdateSessionSummary();
             ConfigureSettingsButton(Element.Q<ToolbarButton>("settings"));
 
-            StutterDetail = new FrameDetailView(detailLayout, data, true);
-            Element.Q<VisualElement>("stutter-detail").Add(StutterDetail.Element);
-            StutterDetail.GoToFrameRequested += index => GoToFrameRequested?.Invoke(index);
+            CaptureDetail = new FrameDetailView(detailLayout, data);
+            Element.Q<VisualElement>("capture-detail").Add(CaptureDetail.Element);
+            CaptureDetail.GoToFrameRequested += index => GoToFrameRequested?.Invoke(index);
 
-            selectedDetail = new FrameDetailView(detailLayout, data, false);
-            selectedFrameView.Add(selectedDetail.Element);
-            InsightViewLayout.SetVisible(selectedDetail.Element, false);
-
-            stutterList = new StutterListView(stuttersView.Q<MultiColumnListView>("stutter-list"), data.Events);
-            StutterDetail.AnalysisCompleted += report =>
-            {
-                stutterList.RefreshReport(report.FrameIndex);
-                selectedDetail.UpdateReport(report);
-            };
-            selectedDetail.AnalysisCompleted += report =>
-            {
-                stutterList.RefreshReport(report.FrameIndex);
-                StutterDetail.UpdateReport(report);
-            };
-
-            stutterList.SelectionChanged += BindStutter;
-            stutterList.SelectFirst();
-            BindStutter(stutterList.SelectedEvent);
-            stuttersTab.RegisterValueChangedCallback(_ => ShowSelectedFrame(false));
-            selectedFrameTab.RegisterValueChangedCallback(_ => ShowSelectedFrame(true));
-            ShowSelectedFrame(false);
+            captureList = new CaptureListView(Element.Q<MultiColumnListView>("capture-list"), data.Records);
+            CaptureDetail.AnalysisCompleted += captureList.RefreshReport;
+            captureList.SelectionChanged += BindCapture;
+            captureList.SelectFirst();
+            BindCapture(captureList.SelectedRecord);
         }
 
         public VisualElement Element { get; }
-        internal FrameDetailView StutterDetail { get; }
+        internal FrameDetailView CaptureDetail { get; }
         public event Action<long> GoToFrameRequested;
 
         public void SetSelectedFrame(long frameIndex)
         {
-            if (selectedDetail == null || selectedFrame == frameIndex)
+            selectedFrame = frameIndex;
+            if (analyzeSelectedFrame == null)
                 return;
 
-            selectedFrame = frameIndex;
             var hasFrame = frameIndex >= 0;
-            InsightViewLayout.SetVisible(noSelectedFrame, !hasFrame);
-            InsightViewLayout.SetVisible(selectedDetail.Element, hasFrame);
-            selectedDetail.Bind(hasFrame ? data.GetFrameAnalysis(frameIndex) : null);
+            analyzeSelectedFrame.SetEnabled(hasFrame);
+            analyzeSelectedFrame.tooltip = hasFrame ? string.Empty : "Select a frame in the Profiler first.";
+        }
+
+        internal void AnalyzeSelectedFrame()
+        {
+            if (selectedFrame < 0 || captureList == null)
+                return;
+
+            var record = data.CaptureFrame(selectedFrame);
+            captureList.RefreshAndSelect(data.Records, record);
+            UpdateSessionSummary();
+            BindCapture(record);
         }
 
         public void SetAvailableFrames(long first, long last)
@@ -118,24 +107,24 @@ namespace Tsui.ProfilerInsight.UI.Views
             return frameIndex >= 0 && frameIndex >= firstAvailableFrame && frameIndex <= lastAvailableFrame;
         }
 
-        private void BindStutter(StutterEvent stutter)
+        private void BindCapture(CaptureRecord record)
         {
-            InsightViewLayout.SetVisible(StutterDetail.Element, stutter != null);
-            StutterDetail.Bind(stutter == null ? null : data.GetEventAnalysis(stutter));
+            InsightViewLayout.SetVisible(CaptureDetail.Element, record != null);
+            CaptureDetail.Bind(record);
             UpdateGoToFrame();
         }
 
         private void UpdateGoToFrame()
         {
-            StutterDetail?.SetGoToFrameAvailable(CanGoToFrame(stutterList.SelectedEvent?.PeakFrame ?? -1));
+            CaptureDetail?.SetGoToFrameAvailable(CanGoToFrame(captureList.SelectedRecord?.PeakFrame ?? -1));
         }
 
-        private void ShowSelectedFrame(bool showSelectedFrame)
+        private void UpdateSessionSummary()
         {
-            stuttersTab.SetValueWithoutNotify(!showSelectedFrame);
-            selectedFrameTab.SetValueWithoutNotify(showSelectedFrame);
-            InsightViewLayout.SetVisible(stuttersView, !showSelectedFrame);
-            InsightViewLayout.SetVisible(selectedFrameView, showSelectedFrame);
+            var stutters = data.Records.Count(record => record.Source == CaptureSource.Detected);
+            var manual = data.Records.Count - stutters;
+            var summary = stutters == 1 ? "1 stutter" : $"{stutters} stutters";
+            sessionSummary.text = manual == 0 ? summary : $"{summary}, {manual} manual";
         }
 
         private static void ConfigureSettingsButton(ToolbarButton button)

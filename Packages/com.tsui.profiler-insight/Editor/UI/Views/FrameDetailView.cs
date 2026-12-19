@@ -31,11 +31,12 @@ namespace Tsui.ProfilerInsight.UI.Views
         private readonly Label frameDelta;
         private readonly Label frameGc;
 
+        private CaptureRecord record;
         private FrameAnalysis frame;
         private bool showAllMarkers;
         private List<TreeViewItemData<SampleNode>> hierarchyItems = new List<TreeViewItemData<SampleNode>>();
 
-        public FrameDetailView(VisualTreeAsset layout, IInsightDataProvider data, bool showGoToFrame)
+        public FrameDetailView(VisualTreeAsset layout, IInsightDataProvider data)
         {
             this.data = data;
             Element = layout.Instantiate();
@@ -58,7 +59,6 @@ namespace Tsui.ProfilerInsight.UI.Views
             Element.Q<ToolbarSpacer>("detail-spacer").flex = true;
             Element.Q<ToolbarSpacer>("markers-spacer").flex = true;
 
-            InsightViewLayout.SetVisible(goToFrame, showGoToFrame);
             SetGoToFrameAvailable(false);
             goToFrame.clicked += () =>
             {
@@ -77,15 +77,16 @@ namespace Tsui.ProfilerInsight.UI.Views
 
         public VisualElement Element { get; }
         public event Action<long> GoToFrameRequested;
-        public event Action<AIAnalysisReport> AnalysisCompleted;
+        public event Action<CaptureRecord> AnalysisCompleted;
 
-        public void Bind(FrameAnalysis analysis)
+        public void Bind(CaptureRecord capture)
         {
-            frame = analysis;
+            record = capture;
+            frame = record == null ? null : data.GetAnalysis(record);
             analyze.SetEnabled(frame != null);
             showAllMarkers = false;
             ShowAnalysis(false);
-            reportView.Bind(frame == null ? null : data.GetReport(frame.FrameIndex));
+            reportView.Bind(record == null ? null : data.GetReport(record));
             UpdateMarkerRows();
             hierarchy.ClearSelection();
             hierarchy.CollapseAll();
@@ -114,21 +115,15 @@ namespace Tsui.ProfilerInsight.UI.Views
             goToFrame.tooltip = available ? string.Empty : FrameUnavailableTooltip;
         }
 
-        public void UpdateReport(AIAnalysisReport report)
-        {
-            if (frame?.FrameIndex == report.FrameIndex)
-                reportView.Bind(report);
-        }
-
         internal void RequestAnalysis()
         {
-            if (frame == null)
+            if (record == null)
                 return;
 
-            var report = data.RequestAnalysis(frame.FrameIndex);
+            var report = data.RequestAnalysis(record);
             reportView.Bind(report);
             ShowAnalysis(true);
-            AnalysisCompleted?.Invoke(report);
+            AnalysisCompleted?.Invoke(record);
         }
 
         internal void ToggleMarkerCount()

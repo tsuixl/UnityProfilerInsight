@@ -1,8 +1,15 @@
 namespace Tsui.ProfilerInsight.Models
 {
-    internal sealed class StutterEvent
+    internal enum CaptureSource
+    {
+        Detected,
+        Manual
+    }
+
+    internal sealed class CaptureRecord
     {
         public int Id { get; set; }
+        public CaptureSource Source { get; set; }
         public double TimeSeconds { get; set; }
         public long StartFrame { get; set; }
         public long EndFrame { get; set; }
