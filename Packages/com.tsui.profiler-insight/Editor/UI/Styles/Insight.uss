@@ -1,0 +1,76 @@
+.insight-fill {
+    flex-grow: 1;
+    flex-basis: 0;
+    min-width: 0;
+    min-height: 0;
+}
+
+.insight-session-summary {
+    margin-right: 6px;
+}
+
+.insight-settings {
+    min-width: 24px;
+}
+
+.insight-settings-icon {
+    width: 16px;
+    height: 16px;
+    align-self: center;
+}
+
+.insight-stutters-pane {
+    min-width: 140px;
+}
+
+.insight-detail-pane {
+    min-width: 220px;
+}
+
+.insight-evidence-pane {
+    min-height: 56px;
+}
+
+.insight-no-frame {
+    margin: 6px;
+}
+
+.insight-metrics {
+    flex-direction: row;
+    flex-wrap: wrap;
+    padding: 4px 6px;
+}
+
+.insight-metrics > Label {
+    margin-right: 12px;
+}
+
+.insight-cell {
+    flex-grow: 1;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+    -unity-text-align: middle-left;
+}
+
+.insight-number {
+    -unity-text-align: middle-right;
+}
+
+.insight-report {
+    padding: 6px;
+}
+
+.insight-report-heading {
+    margin-top: 8px;
+}
+
+.insight-report-text {
+    white-space: normal;
+}
+
+.insight-report-actions {
+    flex-direction: row;
+    flex-wrap: wrap;
+    margin-top: 8px;
+}

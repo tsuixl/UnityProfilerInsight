@@ -1,0 +1,237 @@
+using System;
+using System.Collections.Generic;
+using System.Globalization;
+using System.Linq;
+using Tsui.ProfilerInsight.Core;
+using Tsui.ProfilerInsight.Models;
+using UnityEditor.UIElements;
+using UnityEngine;
+using UnityEngine.UIElements;
+
+namespace Tsui.ProfilerInsight.UI.Views
+{
+    internal sealed class FrameDetailView
+    {
+        private const int DefaultMarkerCount = 10;
+        private const string FrameUnavailableTooltip = "This frame is no longer in the Profiler buffer.";
+
+        private readonly IInsightDataProvider data;
+        private readonly ToolbarToggle evidenceTab;
+        private readonly ToolbarToggle analysisTab;
+        private readonly ToolbarButton goToFrame;
+        private readonly ToolbarButton analyze;
+        private readonly ToolbarButton toggleMarkers;
+        private readonly MultiColumnListView topMarkers;
+        private readonly MultiColumnTreeView hierarchy;
+        private readonly VisualElement evidenceView;
+        private readonly AIReportView reportView;
+        private readonly Label frameNumber;
+        private readonly Label frameDuration;
+        private readonly Label frameBaseline;
+        private readonly Label frameDelta;
+        private readonly Label frameGc;
+
+        private FrameAnalysis frame;
+        private bool showAllMarkers;
+        private List<TreeViewItemData<SampleNode>> hierarchyItems = new List<TreeViewItemData<SampleNode>>();
+
+        public FrameDetailView(VisualTreeAsset layout, IInsightDataProvider data, bool showGoToFrame)
+        {
+            this.data = data;
+            Element = layout.Instantiate();
+            Element.AddToClassList("insight-fill");
+            evidenceTab = Element.Q<ToolbarToggle>("evidence-tab");
+            analysisTab = Element.Q<ToolbarToggle>("analysis-tab");
+            goToFrame = Element.Q<ToolbarButton>("go-to-frame");
+            analyze = Element.Q<ToolbarButton>("analyze");
+            toggleMarkers = Element.Q<ToolbarButton>("toggle-markers");
+            topMarkers = Element.Q<MultiColumnListView>("top-markers");
+            hierarchy = Element.Q<MultiColumnTreeView>("hierarchy");
+            evidenceView = Element.Q<TwoPaneSplitView>("evidence-view");
+            reportView = new AIReportView(Element.Q<ScrollView>("report-view"));
+            frameNumber = Element.Q<Label>("frame-number");
+            frameDuration = Element.Q<Label>("frame-duration");
+            frameBaseline = Element.Q<Label>("frame-baseline");
+            frameDelta = Element.Q<Label>("frame-delta");
+            frameGc = Element.Q<Label>("frame-gc");
+            frameNumber.style.unityFontStyleAndWeight = FontStyle.Bold;
+            Element.Q<ToolbarSpacer>("detail-spacer").flex = true;
+            Element.Q<ToolbarSpacer>("markers-spacer").flex = true;
+
+            InsightViewLayout.SetVisible(goToFrame, showGoToFrame);
+            SetGoToFrameAvailable(false);
+            goToFrame.clicked += () =>
+            {
+                if (frame != null)
+                    GoToFrameRequested?.Invoke(frame.FrameIndex);
+            };
+            analyze.clicked += RequestAnalysis;
+            toggleMarkers.clicked += ToggleMarkerCount;
+            evidenceTab.RegisterValueChangedCallback(_ => ShowAnalysis(false));
+            analysisTab.RegisterValueChangedCallback(_ => ShowAnalysis(true));
+            hierarchy.columnSortingChanged += UpdateHierarchyOrder;
+
+            ConfigureColumns();
+            ShowAnalysis(false);
+        }
+
+        public VisualElement Element { get; }
+        public event Action<long> GoToFrameRequested;
+        public event Action<AIAnalysisReport> AnalysisCompleted;
+
+        public void Bind(FrameAnalysis analysis)
+        {
+            frame = analysis;
+            analyze.SetEnabled(frame != null);
+            showAllMarkers = false;
+            ShowAnalysis(false);
+            reportView.Bind(frame == null ? null : data.GetReport(frame.FrameIndex));
+            UpdateMarkerRows();
+            hierarchy.ClearSelection();
+            hierarchy.CollapseAll();
+            if (frame == null)
+            {
+                hierarchyItems.Clear();
+                UpdateHierarchyOrder();
+                return;
+            }
+
+            frameNumber.text = FormattableString.Invariant($"Frame {frame.FrameIndex}");
+            frameDuration.text = $"CPU {InsightViewLayout.Milliseconds(frame.FrameMs)} ms";
+            frameBaseline.text = $"Baseline {InsightViewLayout.Milliseconds(frame.BaselineMs)} ms";
+            frameDelta.text = $"Delta {InsightViewLayout.SignedMilliseconds(frame.FrameMs - frame.BaselineMs)} ms";
+            frameGc.text = $"GC Alloc {InsightViewLayout.Bytes(frame.GcAllocBytes)}";
+
+            var nextId = 0;
+            hierarchyItems = BuildTreeItems(frame.Roots, ref nextId);
+            UpdateHierarchyOrder();
+            ExpandHeaviestPath();
+        }
+
+        public void SetGoToFrameAvailable(bool available)
+        {
+            goToFrame.SetEnabled(available);
+            goToFrame.tooltip = available ? string.Empty : FrameUnavailableTooltip;
+        }
+
+        public void UpdateReport(AIAnalysisReport report)
+        {
+            if (frame?.FrameIndex == report.FrameIndex)
+                reportView.Bind(report);
+        }
+
+        internal void RequestAnalysis()
+        {
+            if (frame == null)
+                return;
+
+            var report = data.RequestAnalysis(frame.FrameIndex);
+            reportView.Bind(report);
+            ShowAnalysis(true);
+            AnalysisCompleted?.Invoke(report);
+        }
+
+        internal void ToggleMarkerCount()
+        {
+            showAllMarkers = !showAllMarkers;
+            UpdateMarkerRows();
+        }
+
+        private void ShowAnalysis(bool showAnalysis)
+        {
+            evidenceTab.SetValueWithoutNotify(!showAnalysis);
+            analysisTab.SetValueWithoutNotify(showAnalysis);
+            InsightViewLayout.SetVisible(evidenceView, !showAnalysis);
+            InsightViewLayout.SetVisible(reportView.Element, showAnalysis);
+        }
+
+        private void UpdateMarkerRows()
+        {
+            var markers = frame?.TopMarkers ?? Array.Empty<MarkerDelta>();
+            var rowCount = showAllMarkers ? markers.Count : Math.Min(markers.Count, DefaultMarkerCount);
+            topMarkers.itemsSource = markers.Take(rowCount).ToArray();
+            InsightViewLayout.SetVisible(toggleMarkers, markers.Count > DefaultMarkerCount);
+            toggleMarkers.text = showAllMarkers ? "Show Top 10" : $"Show All ({markers.Count})";
+        }
+
+        private void ConfigureColumns()
+        {
+            MarkerDelta MarkerAt(int index) => (MarkerDelta)topMarkers.itemsSource[index];
+            SampleNode SampleAt(int index) => hierarchy.GetItemDataForIndex<SampleNode>(index);
+            string Percentage(double timeMs)
+            {
+                var frameMs = frame?.FrameMs ?? 0;
+                var percent = frameMs > 0 ? timeMs * 100 / frameMs : 0;
+                return FormattableString.Invariant($"{percent:F1}%");
+            }
+
+            InsightViewLayout.BindCell(topMarkers.columns["marker"], index => MarkerAt(index).Name);
+            InsightViewLayout.BindCell(topMarkers.columns["self"], index => InsightViewLayout.Milliseconds(MarkerAt(index).SelfMs), true);
+            InsightViewLayout.BindCell(topMarkers.columns["baseline"], index => InsightViewLayout.Milliseconds(MarkerAt(index).BaselineSelfMs), true);
+            InsightViewLayout.BindCell(topMarkers.columns["delta"], index => InsightViewLayout.SignedMilliseconds(MarkerAt(index).DeltaMs), true);
+            InsightViewLayout.BindCell(topMarkers.columns["calls"], index => MarkerAt(index).Calls.ToString(CultureInfo.InvariantCulture), true);
+
+            InsightViewLayout.BindCell(hierarchy.columns["overview"], index => SampleAt(index).Name);
+            InsightViewLayout.BindCell(hierarchy.columns["total-percent"], index => Percentage(SampleAt(index).TotalMs), true);
+            InsightViewLayout.BindCell(hierarchy.columns["self-percent"], index => Percentage(SampleAt(index).SelfMs), true);
+            InsightViewLayout.BindCell(hierarchy.columns["calls"], index => SampleAt(index).Calls.ToString(CultureInfo.InvariantCulture), true);
+            InsightViewLayout.BindCell(hierarchy.columns["gc"], index => InsightViewLayout.Bytes(SampleAt(index).GcAllocBytes), true);
+            InsightViewLayout.BindCell(hierarchy.columns["total-time"], index => InsightViewLayout.Milliseconds(SampleAt(index).TotalMs), true);
+            InsightViewLayout.BindCell(hierarchy.columns["self-time"], index => InsightViewLayout.Milliseconds(SampleAt(index).SelfMs), true);
+        }
+
+        private static List<TreeViewItemData<SampleNode>> BuildTreeItems(IReadOnlyList<SampleNode> nodes, ref int nextId)
+        {
+            var items = new List<TreeViewItemData<SampleNode>>(nodes.Count);
+            foreach (var node in nodes)
+            {
+                var id = nextId++;
+                items.Add(new TreeViewItemData<SampleNode>(id, node, BuildTreeItems(node.Children, ref nextId)));
+            }
+
+            return items;
+        }
+
+        private void UpdateHierarchyOrder()
+        {
+            var sortedColumns = hierarchy.sortedColumns.ToArray();
+            hierarchy.SetRootItems(sortedColumns.Length == 0 ? hierarchyItems : SortTreeItems(hierarchyItems, sortedColumns));
+        }
+
+        private static List<TreeViewItemData<SampleNode>> SortTreeItems(IEnumerable<TreeViewItemData<SampleNode>> source,
+            IReadOnlyList<SortColumnDescription> sortedColumns)
+        {
+            var items = source.Select(item => new TreeViewItemData<SampleNode>(item.id, item.data,
+                SortTreeItems(item.children, sortedColumns))).ToList();
+            items.Sort((left, right) =>
+            {
+                foreach (var sort in sortedColumns)
+                {
+                    var comparison = sort.column.name switch
+                    {
+                        "total-percent" => left.data.TotalMs.CompareTo(right.data.TotalMs),
+                        "self-percent" => left.data.SelfMs.CompareTo(right.data.SelfMs),
+                        "calls" => left.data.Calls.CompareTo(right.data.Calls),
+                        "gc" => left.data.GcAllocBytes.CompareTo(right.data.GcAllocBytes),
+                        _ => 0
+                    };
+                    if (comparison != 0)
+                        return sort.direction == SortDirection.Ascending ? comparison : -comparison;
+                }
+
+                return left.id.CompareTo(right.id);
+            });
+            return items;
+        }
+
+        private void ExpandHeaviestPath()
+        {
+            var item = hierarchyItems.OrderByDescending(node => node.data.TotalMs).FirstOrDefault();
+            while (item.hasChildren)
+            {
+                hierarchy.ExpandItem(item.id);
+                item = item.children.OrderByDescending(child => child.data.TotalMs).First();
+            }
+        }
+    }
+}

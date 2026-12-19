@@ -1,0 +1,51 @@
+<ui:UXML xmlns:ui="UnityEngine.UIElements" xmlns:uie="UnityEditor.UIElements" editor-extension-mode="True">
+    <uie:Toolbar>
+        <uie:ToolbarToggle name="evidence-tab" text="Evidence" />
+        <uie:ToolbarToggle name="analysis-tab" text="AI Analysis" />
+        <uie:ToolbarSpacer name="detail-spacer" />
+        <uie:ToolbarButton name="go-to-frame" text="Go to Frame" />
+        <uie:ToolbarButton name="analyze" text="Analyze with AI" />
+    </uie:Toolbar>
+    <ui:VisualElement class="insight-metrics">
+        <ui:Label name="frame-number" />
+        <ui:Label name="frame-duration" />
+        <ui:Label name="frame-baseline" />
+        <ui:Label name="frame-delta" />
+        <ui:Label name="frame-gc" />
+    </ui:VisualElement>
+    <ui:TwoPaneSplitView name="evidence-view" class="insight-fill" fixed-pane-index="0" fixed-pane-initial-dimension="220" orientation="Vertical">
+        <ui:VisualElement class="insight-evidence-pane">
+            <uie:Toolbar>
+                <ui:Label text="Top Markers" />
+                <uie:ToolbarSpacer name="markers-spacer" />
+                <uie:ToolbarButton name="toggle-markers" />
+            </uie:Toolbar>
+            <ui:MultiColumnListView name="top-markers" class="insight-fill" horizontal-scrolling="true" show-alternating-row-backgrounds="ContentOnly">
+                <ui:Columns reorderable="false">
+                    <ui:Column name="marker" title="Marker" width="240px" min-width="140px" stretchable="true" sortable="false" />
+                    <ui:Column name="self" title="Self ms" width="68px" min-width="58px" sortable="false" />
+                    <ui:Column name="baseline" title="Baseline ms" width="87px" min-width="77px" sortable="false" />
+                    <ui:Column name="delta" title="Delta ms" width="74px" min-width="65px" sortable="false" />
+                    <ui:Column name="calls" title="Calls" width="56px" min-width="44px" sortable="false" />
+                </ui:Columns>
+            </ui:MultiColumnListView>
+        </ui:VisualElement>
+        <ui:VisualElement class="insight-evidence-pane">
+            <uie:Toolbar>
+                <ui:Label text="Hierarchy" />
+            </uie:Toolbar>
+            <ui:MultiColumnTreeView name="hierarchy" class="insight-fill" sorting-enabled="true" horizontal-scrolling="true" show-alternating-row-backgrounds="ContentOnly">
+                <ui:Columns primary-column-name="overview" reorderable="false">
+                    <ui:Column name="overview" title="Overview" width="240px" min-width="150px" stretchable="true" sortable="false" />
+                    <ui:Column name="total-percent" title="Total" width="64px" min-width="52px" sortable="true" />
+                    <ui:Column name="self-percent" title="Self" width="64px" min-width="52px" sortable="true" />
+                    <ui:Column name="calls" title="Calls" width="56px" min-width="44px" sortable="true" />
+                    <ui:Column name="gc" title="GC Alloc" width="74px" min-width="68px" sortable="true" />
+                    <ui:Column name="total-time" title="Time ms" width="66px" min-width="60px" sortable="false" />
+                    <ui:Column name="self-time" title="Self ms" width="66px" min-width="60px" sortable="false" />
+                </ui:Columns>
+            </ui:MultiColumnTreeView>
+        </ui:VisualElement>
+    </ui:TwoPaneSplitView>
+    <ui:ScrollView name="report-view" class="insight-fill insight-report" />
+</ui:UXML>
