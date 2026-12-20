@@ -1,13 +1,15 @@
 using System;
 using System.Collections.Generic;
 using System.Linq;
+using Tsui.ProfilerInsight.AI;
 using Tsui.ProfilerInsight.Core;
 using Tsui.ProfilerInsight.Models;
 using Tsui.ProfilerInsight.Storage;
+using Tsui.ProfilerInsight.Tests.AI;
 
 namespace Tsui.ProfilerInsight.Tests.Preview
 {
-    internal sealed class MockInsightDataProvider : IInsightDataProvider
+    internal sealed class MockInsightDataProvider : IInsightDataProvider, IAIChoiceSource
     {
         private const double BaselineMs = 16.2;
         private const double ReferenceFrameMs = 86.4;
@@ -53,6 +55,13 @@ namespace Tsui.ProfilerInsight.Tests.Preview
         };
         public string ViewedSessionId { get; private set; } = CurrentId;
         public bool CanRequestAnalysis => true;
+        public IAIChoiceSource AnalysisChoices => this;
+        public AIAnalysisChoice? LastAnalysisChoice { get; private set; }
+
+        public AIAnalysisOptions ReadOptions() => new AIAnalysisOptions(AIChannel.ClaudeCli, claudeModel: "Preview model");
+
+        public IAIProvider CreateProvider(AIChannel channel) =>
+            channel == AIChannel.ClaudeCli ? new TestAIProvider(channel) : null;
         public bool IsAnalysisRunning => analyzing != null;
         public Func<CaptureRecord, bool> FrameAvailability { get; set; } = _ => true;
         public bool SnapshotAvailable { get; set; } = true;
@@ -129,10 +138,11 @@ namespace Tsui.ProfilerInsight.Tests.Preview
                 : default;
         }
 
-        public void RequestAnalysis(CaptureRecord record)
+        public void RequestAnalysis(CaptureRecord record, AIAnalysisChoice? choice = null)
         {
             if (IsAnalysisRunning || record == null)
                 return;
+            LastAnalysisChoice = choice;
             analyzing = record;
             errors.Remove(record);
             AnalysisStateChanged?.Invoke(record);

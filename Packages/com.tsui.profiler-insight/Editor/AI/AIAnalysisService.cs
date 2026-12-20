@@ -8,6 +8,26 @@ using Tsui.ProfilerInsight.Models;
 
 namespace Tsui.ProfilerInsight.AI
 {
+    internal readonly struct AIAnalysisChoice
+    {
+        public AIAnalysisChoice(AIChannel channel, string model, string effort)
+        {
+            Channel = channel;
+            Model = model;
+            Effort = effort;
+        }
+
+        public AIChannel Channel { get; }
+        public string Model { get; }
+        public string Effort { get; }
+    }
+
+    internal interface IAIChoiceSource
+    {
+        AIAnalysisOptions ReadOptions();
+        IAIProvider CreateProvider(AIChannel channel);
+    }
+
     internal readonly struct AIAnalysisOptions
     {
         public AIAnalysisOptions(AIChannel channel, string claudeModel = null, string codexModel = null,
@@ -30,6 +50,25 @@ namespace Tsui.ProfilerInsight.AI
             AllowSourceAccess = allowSourceAccess;
             TraceAuthors = traceAuthors;
         }
+
+        private AIAnalysisOptions(AIAnalysisOptions options, AIAnalysisChoice choice)
+        {
+            Channel = choice.Channel;
+            ClaudeModel = Channel == AIChannel.ClaudeCli ? choice.Model : options.ClaudeModel;
+            CodexModel = Channel == AIChannel.CodexCli ? choice.Model : options.CodexModel;
+            DeepSeekModel = Channel == AIChannel.DeepSeek ? choice.Model : options.DeepSeekModel;
+            OpenAICompatibleModel = Channel == AIChannel.OpenAICompatible ? choice.Model : options.OpenAICompatibleModel;
+            ClaudeEffort = Channel == AIChannel.ClaudeCli ? choice.Effort : options.ClaudeEffort;
+            CodexEffort = Channel == AIChannel.CodexCli ? choice.Effort : options.CodexEffort;
+            DeepSeekEffort = Channel == AIChannel.DeepSeek ? choice.Effort : options.DeepSeekEffort;
+            OpenAICompatibleEffort = Channel == AIChannel.OpenAICompatible ? choice.Effort : options.OpenAICompatibleEffort;
+            Language = options.Language;
+            Timeout = options.Timeout;
+            AllowSourceAccess = options.AllowSourceAccess;
+            TraceAuthors = options.TraceAuthors;
+        }
+
+        public AIAnalysisOptions With(AIAnalysisChoice choice) => new AIAnalysisOptions(this, choice);
 
         public const int DefaultTimeoutSeconds = 300;
         public AIChannel Channel { get; }
@@ -72,10 +111,10 @@ namespace Tsui.ProfilerInsight.AI
         }
     }
 
-    internal sealed class AIAnalysisService : IDisposable
+    internal sealed class AIAnalysisService : IAIChoiceSource, IDisposable
     {
-        private static readonly AIChannel[] AutoOrder =
-            { AIChannel.ClaudeCli, AIChannel.CodexCli, AIChannel.DeepSeek, AIChannel.OpenAICompatible };
+        internal static IReadOnlyList<AIChannel> AutoOrder { get; } = Array.AsReadOnly(new[]
+            { AIChannel.ClaudeCli, AIChannel.CodexCli, AIChannel.DeepSeek, AIChannel.OpenAICompatible });
         private readonly Func<IEnumerable<IAIProvider>> createProviders;
         private readonly Func<AIAnalysisOptions> readOptions;
         private readonly Func<string> projectRoot;
@@ -100,18 +139,25 @@ namespace Tsui.ProfilerInsight.AI
             this.history = history ?? new ProjectHistoryAccess();
         }
 
+        public AIAnalysisOptions ReadOptions() => readOptions();
+
+        public IAIProvider CreateProvider(AIChannel channel) =>
+            createProviders().FirstOrDefault(provider => provider.Channel == channel);
+
         public bool IsRunning => cancellation != null;
 
         public string InitialMessage => "Checking AI provider availability…";
 
         // 状态切换、回调与释放由编辑器主线程驱动。
         public bool TryStart(CaptureRecord record, FrameAnalysis frame, Action<string> progress,
-            Action<AIAnalysisReport, string> completed)
+            Action<AIAnalysisReport, string> completed, AIAnalysisChoice? choice = null)
         {
             if (disposed || IsRunning)
                 return false;
 
-            var options = readOptions();
+            var options = ReadOptions();
+            if (choice.HasValue)
+                options = options.With(choice.Value);
             var root = options.AllowSourceAccess ? projectRoot?.Invoke() : null;
             var providers = createProviders().ToDictionary(provider => provider.Channel);
             var source = new CancellationTokenSource();

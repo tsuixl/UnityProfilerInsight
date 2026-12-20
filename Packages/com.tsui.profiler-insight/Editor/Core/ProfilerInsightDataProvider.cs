@@ -69,6 +69,7 @@ namespace Tsui.ProfilerInsight.Core
         internal bool CaptureSuppressed { get; set; }
         public string ViewedSessionId => viewed.Id;
         public bool CanRequestAnalysis => ai != null;
+        public IAIChoiceSource AnalysisChoices => ai;
         public bool IsAnalysisRunning => ai?.IsRunning == true;
 
         public void ViewSession(string sessionId)
@@ -240,7 +241,7 @@ namespace Tsui.ProfilerInsight.Core
                 : default;
         }
 
-        public void RequestAnalysis(CaptureRecord record)
+        public void RequestAnalysis(CaptureRecord record, AIAnalysisChoice? choice = null)
         {
             if (ai == null || ai.IsRunning || !TryGetRecordSession(record, out _))
                 return;
@@ -258,7 +259,7 @@ namespace Tsui.ProfilerInsight.Core
                     analysisMessage = message;
                     AnalysisStateChanged?.Invoke(record);
                 },
-                (report, error) => CompleteAnalysis(record, report, error)))
+                (report, error) => CompleteAnalysis(record, report, error), choice))
                 return;
 
             analyzing = record;

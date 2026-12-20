@@ -2,6 +2,7 @@ using System;
 using System.Collections.Generic;
 using System.Globalization;
 using System.Linq;
+using Tsui.ProfilerInsight.AI;
 using Tsui.ProfilerInsight.Core;
 using Tsui.ProfilerInsight.Models;
 using UnityEditor.UIElements;
@@ -69,7 +70,7 @@ namespace Tsui.ProfilerInsight.UI.Views
 
             SetGoToFrameAvailable(false);
             goToFrame.clicked += GoToFrame;
-            analyze.clicked += RequestAnalysis;
+            analyze.clicked += () => ChooseAnalysis(analyze);
             toggleMarkers.clicked += ToggleMarkerCount;
             evidenceTab.RegisterValueChangedCallback(_ => ShowAnalysis(false));
             analysisTab.RegisterValueChangedCallback(_ => ShowAnalysis(true));
@@ -82,6 +83,8 @@ namespace Tsui.ProfilerInsight.UI.Views
 
         public VisualElement Element { get; }
         public event Action<long> GoToFrameRequested;
+        internal Action<VisualElement, IAIChoiceSource, Action<AIAnalysisChoice>> OpenAnalysisChoice { get; set; } =
+            (anchor, source, confirm) => UnityEditor.PopupWindow.Show(anchor.worldBound, new AnalysisChoicePopup(source, confirm));
 
         public void Bind(CaptureRecord capture)
         {
@@ -161,20 +164,34 @@ namespace Tsui.ProfilerInsight.UI.Views
             goToFrame.tooltip = available ? string.Empty : FrameUnavailableTooltip;
         }
 
-        internal void RequestAnalysis()
+        private void ChooseAnalysis(VisualElement anchor)
+        {
+            var source = data.AnalysisChoices;
+            if (record == null || !analyze.enabledSelf || !anchor.enabledInHierarchy || source == null)
+                return;
+
+            var capture = record;
+            OpenAnalysisChoice(anchor, source, choice =>
+            {
+                if (record == capture)
+                    RequestAnalysis(choice);
+            });
+        }
+
+        internal void RequestAnalysis(AIAnalysisChoice? choice = null)
         {
             if (record == null || !analyze.enabledSelf)
                 return;
 
             ShowAnalysis(true);
-            data.RequestAnalysis(record);
+            data.RequestAnalysis(record, choice);
         }
 
         internal void RefreshAnalysis(CaptureRecord changed)
         {
             if (record == changed)
                 reportView.Bind(record == null ? null : data.GetReport(record), data.GetAnalysisStatus(record),
-                    data.CancelAnalysis, RequestAnalysis);
+                    data.CancelAnalysis, ChooseAnalysis);
 
             var enabled = frame != null && data.CanRequestAnalysis && !data.IsAnalysisRunning;
             var tooltip = data.IsAnalysisRunning ? "An AI analysis is already running." :

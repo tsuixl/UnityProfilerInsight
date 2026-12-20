@@ -139,3 +139,25 @@
     border-color: var(--unity-colors-default-border);
     opacity: 0.8;
 }
+
+.insight-analysis-choice {
+    padding: 8px 10px;
+    flex-grow: 1;
+}
+
+.insight-analysis-choice > .insight-settings__row {
+    flex-shrink: 0;
+}
+
+.insight-analysis-choice > .insight-settings__hint {
+    flex-shrink: 1;
+    overflow: hidden;
+}
+
+.insight-analysis-choice__analyze {
+    flex-shrink: 0;
+}
+
+.insight-analysis-choice .insight-settings__row > .insight-settings__label {
+    width: 105px;
+}

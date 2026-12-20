@@ -1,5 +1,6 @@
 using System;
 using System.Collections.Generic;
+using Tsui.ProfilerInsight.AI;
 using Tsui.ProfilerInsight.Models;
 
 namespace Tsui.ProfilerInsight.Core
@@ -12,6 +13,7 @@ namespace Tsui.ProfilerInsight.Core
         IReadOnlyList<SessionInfo> Sessions { get; }
         string ViewedSessionId { get; }
         bool CanRequestAnalysis { get; }
+        IAIChoiceSource AnalysisChoices { get; }
         bool IsAnalysisRunning { get; }
         void ViewSession(string sessionId);
         CaptureRecord CaptureFrame(long frameIndex);
@@ -20,7 +22,7 @@ namespace Tsui.ProfilerInsight.Core
         string ExportJson(CaptureRecord record);
         AIAnalysisReport GetReport(CaptureRecord record);
         AIAnalysisStatus GetAnalysisStatus(CaptureRecord record);
-        void RequestAnalysis(CaptureRecord record);
+        void RequestAnalysis(CaptureRecord record, AIAnalysisChoice? choice = null);
         void CancelAnalysis();
     }
 }

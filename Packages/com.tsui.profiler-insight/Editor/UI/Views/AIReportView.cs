@@ -20,7 +20,7 @@ namespace Tsui.ProfilerInsight.UI.Views
 
         public ScrollView Element { get; }
 
-        public void Bind(AIAnalysisReport report, AIAnalysisStatus status, Action cancel, Action retry)
+        public void Bind(AIAnalysisReport report, AIAnalysisStatus status, Action cancel, Action<VisualElement> retry)
         {
             reanalyze = null;
             Element.Clear();
@@ -58,7 +58,9 @@ namespace Tsui.ProfilerInsight.UI.Views
             actions.AddToClassList("insight-report-actions");
             actions.Add(new Button(() => EditorGUIUtility.systemCopyBuffer = report.ToMarkdown()) { text = "Copy Report" });
             actions.Add(new Button(() => ExportMarkdown(report)) { name = "export-markdown", text = "Export Markdown" });
-            reanalyze = new Button(retry) { name = "reanalyze", text = "Re-analyze" };
+            var retryButton = new Button { name = "reanalyze", text = "Re-analyze" };
+            retryButton.clicked += () => retry?.Invoke(retryButton);
+            reanalyze = retryButton;
             actions.Add(reanalyze);
             Element.Add(actions);
         }

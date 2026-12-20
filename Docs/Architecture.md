@@ -137,6 +137,8 @@ AI 层通过 `IAIProvider` 接口接入多种通道，分析只在用户点击�
 
 ### 通道与模型选择
 
+点击 Analyze with AI 或 Re-analyze 后，先选择本次使用的通道、模型和推理档位，再确认发起分析。默认值取自设置，本次选择不写回设置。
+
 - 默认通道为自动选择，按 Claude Code CLI、Codex CLI、DeepSeek API、OpenAI Compatible API 的顺序取第一个可用的。固定通道时只检查该通道。
 - 设置页为每个通道分别保存 `Model` 与 `Reasoning Effort`。CLI 的模型选 `Default` 时使用 CLI 自身的默认模型。DeepSeek 的默认模型为 `deepseek-flash`。OpenAI Compatible 的模型初始为 `Not set`。HTTP 通道配置了 Key、有效的 Base URL 和模型后视为可用。
 - Claude Code CLI 列出固定别名 `fable`、`opus`、`sonnet`、`haiku`。Codex CLI 通过 `codex debug models` 取得 `visibility` 为 `list` 且不带 Provider 前缀的模型。HTTP 通道通过 `GET {BaseUrl}/models` 读取 `data[].id`。各通道均可选 `Custom…` 手动填写模型。

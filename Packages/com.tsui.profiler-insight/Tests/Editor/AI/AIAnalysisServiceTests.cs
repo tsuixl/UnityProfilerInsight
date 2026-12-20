@@ -392,6 +392,67 @@ namespace Tsui.ProfilerInsight.Tests.AI
             }
         }
 
+        [TestCase(null, AIChannel.DeepSeek, "configured-deepseek", "high")]
+        [TestCase(AIChannel.Auto, AIChannel.ClaudeCli, "configured-claude", "low")]
+        [TestCase(AIChannel.CodexCli, AIChannel.CodexCli, "chosen-model", "xhigh")]
+        public void ChoiceOverridesOnlyTheRequestedChannel(AIChannel? selected, AIChannel expectedChannel,
+            string expectedModel, string expectedEffort)
+        {
+            AIAnalysisRequest request = null;
+            AIChannel? usedChannel = null;
+            var providers = new[]
+            {
+                MakeProvider(AIChannel.ClaudeCli), MakeProvider(AIChannel.CodexCli), MakeProvider(AIChannel.DeepSeek)
+            };
+            var options = new AIAnalysisOptions(AIChannel.DeepSeek, claudeModel: "configured-claude",
+                deepSeekModel: "configured-deepseek", claudeEffort: "low", deepSeekEffort: "high");
+            using var service = new AIAnalysisService(providers, options);
+            AIAnalysisChoice? choice = selected.HasValue
+                ? new AIAnalysisChoice(selected.Value, "chosen-model", "xhigh") : (AIAnalysisChoice?)null;
+
+            var report = Complete(service, choice);
+
+            Assert.That(usedChannel, Is.EqualTo(expectedChannel));
+            Assert.That(request.Model, Is.EqualTo(expectedModel));
+            Assert.That(request.Effort, Is.EqualTo(expectedEffort));
+            Assert.That(report.ProviderName, Is.EqualTo(expectedChannel.ToString()));
+            Assert.That(report.ModelName, Is.EqualTo($"{expectedModel} ({expectedEffort})"));
+            Assert.That(Complete(service).ModelName, Is.EqualTo("configured-deepseek (high)"));
+
+            TestAIProvider MakeProvider(AIChannel channel) => new TestAIProvider(channel)
+            {
+                Analyze = (input, _) =>
+                {
+                    usedChannel = channel;
+                    request = input;
+                    return AnalysisTestData.ValidReport;
+                }
+            };
+        }
+
+        [TestCase(null)]
+        [TestCase("")]
+        public void ConcreteChoiceCanClearConfiguredModelAndEffort(string emptyValue)
+        {
+            AIAnalysisRequest request = null;
+            var provider = new TestAIProvider
+            {
+                Analyze = (input, _) =>
+                {
+                    request = input;
+                    return AnalysisTestData.ValidReport;
+                }
+            };
+            using var service = new AIAnalysisService(new[] { provider },
+                new AIAnalysisOptions(AIChannel.ClaudeCli, claudeModel: "configured", claudeEffort: "high"));
+
+            var report = Complete(service, new AIAnalysisChoice(AIChannel.ClaudeCli, emptyValue, emptyValue));
+
+            Assert.That(request.Model, Is.EqualTo(emptyValue));
+            Assert.That(request.Effort, Is.Null);
+            Assert.That(report.ModelName, Is.EqualTo("CLI default"));
+        }
+
         [Test]
         public void NextRequestReadsTheCurrentSettingsAndCredentials()
         {
@@ -511,16 +572,16 @@ namespace Tsui.ProfilerInsight.Tests.AI
             Assert.That(done(), Is.True, "The analysis did not complete.");
         }
 
-        private static bool Start(AIAnalysisService service, Action<AIAnalysisReport, string> completed)
+        private static bool Start(AIAnalysisService service, Action<AIAnalysisReport, string> completed, AIAnalysisChoice? choice = null)
         {
-            return service.TryStart(AnalysisTestData.CreateRecord(), AnalysisTestData.CreateFrame(), null, completed);
+            return service.TryStart(AnalysisTestData.CreateRecord(), AnalysisTestData.CreateFrame(), null, completed, choice);
         }
 
-        private static AIAnalysisReport Complete(AIAnalysisService service)
+        private static AIAnalysisReport Complete(AIAnalysisService service, AIAnalysisChoice? choice = null)
         {
             AIAnalysisReport report = null;
             string error = null;
-            Assert.That(Start(service, (result, message) => { report = result; error = message; }), Is.True);
+            Assert.That(Start(service, (result, message) => { report = result; error = message; }, choice), Is.True);
             PumpUntil(() => !service.IsRunning, service.ProcessCallbacks);
             Assert.That(error, Is.Null);
             Assert.That(report, Is.Not.Null);

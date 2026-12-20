@@ -1,9 +1,11 @@
+using System;
 using System.Collections;
 using System.Collections.Generic;
 using System.Globalization;
 using System.Linq;
 using System.Reflection;
 using NUnit.Framework;
+using Tsui.ProfilerInsight.AI;
 using Tsui.ProfilerInsight.Core;
 using Tsui.ProfilerInsight.Models;
 using Tsui.ProfilerInsight.Tests.Core;
@@ -140,6 +142,46 @@ namespace Tsui.ProfilerInsight.Tests.UI
 
             column.bindCell(cell, names.IndexOf("Physics.Raycast"));
             Assert.That(cell.text, Is.EqualTo("0 B"));
+        }
+
+        [TestCase(false)]
+        [TestCase(true)]
+        public void AnalysisButtonsWaitForChoiceConfirmation(bool retry)
+        {
+            var data = new MockInsightDataProvider();
+            using var root = CreateRoot(data);
+            var detail = root.CaptureDetail;
+            if (retry)
+            {
+                detail.RequestAnalysis();
+                data.CompleteAnalysis();
+            }
+
+            Button button = retry ? detail.Element.Q<Button>("reanalyze") : detail.Element.Q<ToolbarButton>("analyze");
+            VisualElement anchor = null;
+            IAIChoiceSource choiceSource = null;
+            Action<AIAnalysisChoice> confirm = null;
+            detail.OpenAnalysisChoice = (element, source, callback) =>
+            {
+                anchor = element;
+                choiceSource = source;
+                confirm = callback;
+            };
+
+            var invoke = typeof(Clickable).GetMethod("Invoke", BindingFlags.Instance | BindingFlags.NonPublic);
+            Assert.That(invoke, Is.Not.Null);
+            invoke.Invoke(button.clickable, new object[] { null });
+
+            Assert.That(data.IsAnalysisRunning, Is.False);
+            Assert.That(anchor, Is.SameAs(button));
+            Assert.That(choiceSource, Is.SameAs(data.AnalysisChoices));
+            Assert.That(confirm, Is.Not.Null);
+
+            var selection = new AIAnalysisChoice(AIChannel.CodexCli, "selected-model", "high");
+            confirm(selection);
+
+            Assert.That(data.IsAnalysisRunning, Is.True);
+            Assert.That(data.LastAnalysisChoice, Is.EqualTo(selection));
         }
 
         [Test]
@@ -552,7 +594,7 @@ namespace Tsui.ProfilerInsight.Tests.UI
 
             Assert.That(analyze.enabledSelf, Is.False);
             Assert.That(analyze.tooltip, Is.EqualTo("AI analysis is not available yet."));
-            Assert.DoesNotThrow(root.CaptureDetail.RequestAnalysis);
+            Assert.DoesNotThrow(() => root.CaptureDetail.RequestAnalysis());
             Assert.That(record.HasAIReport, Is.False);
         }
 
