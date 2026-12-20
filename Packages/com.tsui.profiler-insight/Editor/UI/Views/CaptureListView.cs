@@ -33,18 +33,31 @@ namespace Tsui.ProfilerInsight.UI.Views
             list.itemsSource = rows;
             list.selectionChanged += _ => SelectionChanged?.Invoke(SelectedRecord);
             list.columnSortingChanged += () => RefreshRows(SelectedRecord);
-            list.AddManipulator(new ContextualMenuManipulator(evt =>
-            {
-                for (var element = evt.target as VisualElement; element != null && element != list; element = element.parent)
-                {
-                    if (element.userData is CaptureRecord record)
-                    {
-                        PopulateMenu(evt.menu, record);
-                        break;
-                    }
-                }
-            }));
+            list.AddManipulator(new ContextualMenuManipulator(evt => BuildContextMenu(evt.menu, evt.triggerEvent)));
             list.RegisterCallback<KeyDownEvent>(OnKeyDown);
+        }
+
+        internal void BuildContextMenu(DropdownMenu menu, EventBase trigger)
+        {
+            // 菜单事件的 target 是列表本身，被点中的单元格要从触发它的鼠标事件上取。
+            CaptureRecord record = null;
+            for (var element = trigger?.target as VisualElement; element != null && element != list; element = element.parent)
+            {
+                if (element.userData is CaptureRecord hit)
+                {
+                    record = hit;
+                    break;
+                }
+            }
+
+            // 键盘菜单键没有点中的行，作用于当前选中的记录。
+            if (record == null && !(trigger is IMouseEvent) && !(trigger is IPointerEvent))
+                record = SelectedRecord;
+            if (record == null)
+                return;
+            if (record != SelectedRecord)
+                list.selectedIndex = rows.IndexOf(record);
+            PopulateMenu(menu, record);
         }
 
         internal void PopulateMenu(DropdownMenu menu, CaptureRecord record)

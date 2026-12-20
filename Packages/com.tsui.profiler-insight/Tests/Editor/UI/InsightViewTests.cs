@@ -1152,6 +1152,96 @@ namespace Tsui.ProfilerInsight.Tests.UI
             }
         }
 
+        [UnityTest]
+        public IEnumerator RightClickOnARowOffersItsMenuAndSelectsIt()
+        {
+            var data = new MockInsightDataProvider();
+            using var root = CreateRoot(data);
+            root.ConfirmDelete = _ =>
+            {
+                Assert.Fail("Unexpected delete confirmation.");
+                return false;
+            };
+            var list = root.Element.Q<MultiColumnListView>("capture-list");
+            var record = data.Records.Skip(2).First(item => !item.HasAIReport);
+            var window = ShowInWindow(root);
+            try
+            {
+                yield return Layout();
+                list.selectedIndex = 0;
+                var cell = list.Query<VisualElement>().Where(element => element.userData == record).First();
+                Assert.That(cell, Is.Not.Null);
+                var menu = new DropdownMenu();
+                var raw = new UnityEngine.Event { type = UnityEngine.EventType.MouseUp, button = 1, mousePosition = cell.worldBound.center };
+                using (var trigger = MouseUpEvent.GetPooled(raw))
+                {
+                    trigger.target = cell;
+                    root.CaptureList.BuildContextMenu(menu, trigger);
+                }
+
+                var items = menu.MenuItems();
+                Assert.That(items.Count, Is.EqualTo(3));
+                Assert.That(((DropdownMenuAction)items[0]).name, Is.EqualTo("Export as JSON..."));
+                Assert.That(items[1], Is.InstanceOf<DropdownMenuSeparator>());
+                Assert.That(((DropdownMenuAction)items[2]).name, Is.EqualTo("Delete"));
+                Assert.That(list.selectedItem, Is.SameAs(record));
+                Assert.That(root.CaptureDetail.Element.Q<Label>("frame-number").text, Is.EqualTo("Frame " + record.PeakFrame));
+
+                ((DropdownMenuAction)items[2]).Execute();
+                Assert.That(data.Records, Has.No.Member(record));
+            }
+            finally
+            {
+                InsightTestWindow.CloseAndForget(window);
+            }
+        }
+
+        [Test]
+        public void RightClickOnEmptyListAreaOffersNoMenu()
+        {
+            var data = new MockInsightDataProvider();
+            using var root = CreateRoot(data);
+            var list = root.Element.Q<MultiColumnListView>("capture-list");
+            list.selectedIndex = 1;
+            var selected = list.selectedItem;
+            var menu = new DropdownMenu();
+            var raw = new UnityEngine.Event { type = UnityEngine.EventType.MouseUp, button = 1 };
+            using (var trigger = MouseUpEvent.GetPooled(raw))
+            {
+                trigger.target = list;
+                root.CaptureList.BuildContextMenu(menu, trigger);
+            }
+
+            Assert.That(menu.MenuItems().Count, Is.Zero);
+            Assert.That(list.selectedItem, Is.SameAs(selected));
+        }
+
+        [Test]
+        public void MenuKeyOffersTheMenuForTheSelectedRecord()
+        {
+            var data = new MockInsightDataProvider();
+            using var root = CreateRoot(data);
+            root.ConfirmDelete = _ =>
+            {
+                Assert.Fail("Unexpected delete confirmation.");
+                return false;
+            };
+            var list = root.Element.Q<MultiColumnListView>("capture-list");
+            var selected = data.Records.First(item => !item.HasAIReport);
+            list.selectedIndex = list.itemsSource.IndexOf(selected);
+            var menu = new DropdownMenu();
+            using (var trigger = KeyUpEvent.GetPooled('\0', UnityEngine.KeyCode.Menu, UnityEngine.EventModifiers.None))
+            {
+                trigger.target = list;
+                root.CaptureList.BuildContextMenu(menu, trigger);
+            }
+
+            var items = menu.MenuItems();
+            Assert.That(items.Count, Is.EqualTo(3));
+            ((DropdownMenuAction)items[2]).Execute();
+            Assert.That(data.Records, Has.No.Member(selected));
+        }
+
         private static void ExecuteDelete(InsightRootView root, CaptureRecord record)
         {
             var menu = new DropdownMenu();
