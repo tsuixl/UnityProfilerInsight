@@ -162,11 +162,11 @@ AI 层通过 `IAIProvider` 接口接入多种通道，分析只在用户点击�
 
 ### 工程源码访问
 
-- 四种通道共用 `Editor/AI/Source/` 下的源码访问层，该层不依赖 Unity API。公共层以只读方式访问 `Assets/` 与 `Packages/` 中的 `.cs`、`.shader`、`.hlsl`、`.cginc`、`.compute`、`.asmdef` 文件，拒绝越界路径，跳过符号链接以及以 `.` 开头或以 `~` 结尾的目录。公共层每次分析最多执行 30 次操作，累计返回不超过 300 000 字符。
-- 分析开始时，插件根据耗时排行中形如 `类型.方法()` 的脚本 Marker 查找对应脚本。文件不超过 400 行且能放入剩余额度时，附上整个文件，每个文件只附一次。其他情况附上方法源码，找不到方法时取前 80 行。摘录合计不超过 40 000 字符，四种通道均可收到这些摘录。
+- 四种通道共用 `Editor/AI/Source/` 下的源码访问层，该层不依赖 Unity API。公共层以只读方式访问工程根目录内不超过 1 MB 的 UTF-8 文本文件，拒绝含 NUL 的文件和越界路径，隐藏重解析点（如符号链接、Junction）以及以 `.` 开头的文件与目录。默认按 `Assets/`、`Packages/`、`ProjectSettings/`、`Library/PackageCache/` 的顺序搜索。搜索遍历跳过以 `~` 结尾的目录、`.meta`、已知二进制扩展名和 Unity 序列化资源，仍可直接指定可见的文本文件读取或搜索。公共层每次分析最多执行 30 次操作，累计返回不超过 300 000 字符。
+- 分析开始时，插件根据耗时排行中形如 `类型.方法()` 的脚本 Marker 查找对应脚本。按文件名依次查找 `Assets/`、`Packages/`、`Library/PackageCache/`，按类型声明查找时只扫描 `Assets/` 和 `Packages/`。文件不超过 400 行且能放入剩余额度时，附上整个文件，每个文件只附一次。其他情况附上方法源码，找不到方法时取前 80 行。摘录合计不超过 40 000 字符，四种通道均可收到这些摘录。
 - HTTP 通道（DeepSeek、OpenAI Compatible）通过函数调用请求 `search_code`、`read_file`、`list_directory`。插件执行工具并回传结果，带工具的请求最多 12 次。服务端不支持函数调用时退回单次请求，保留自动附上的源码摘录。
-- 本机 CLI 仍在临时空目录中运行，结束后清理，且不加载工程内的 `CLAUDE.md` 或 `AGENTS.md`。Claude Code 使用 `--add-dir` 和只读工具 `Read`、`Grep`、`Glob` 访问 `Assets` 和 `Packages`，禁用 Hooks、MCP 和会话保存。Claude 经 `.cmd` 或 `.bat` 启动时不传目录，只使用提示词中的源码摘录。Codex 跳过用户配置，在临时会话的只读沙箱中用 shell 查看源码，禁用 Hooks、插件和 Web Search。沙箱禁止写入与联网，读取范围由提示词约束。关闭源码访问时，Claude Code 工具和 Codex shell 工具均禁用。
-- `Read Project Source` 默认开启，相关源码片段会发送给所选的 AI 服务商。关闭后，分析只发送性能统计和 Marker 名称。
+- 本机 CLI 仍在临时空目录中运行，结束后清理，且不加载工程内的 `CLAUDE.md` 或 `AGENTS.md`。Claude Code 的 `--add-dir` 指向工程根目录，使用只读工具 `Read`、`Grep`、`Glob`，禁用 Hooks、MCP 和会话保存。Claude 经 `.cmd` 或 `.bat` 启动时不传目录，只使用提示词中的源码摘录。Codex 在临时会话的只读沙箱中用 shell 查看源码，禁用 Hooks、插件和 Web Search。`--ignore-user-config` 会跳过用户配置，默认批准策略会拒绝非交互会话中的命令，因此启用源码访问时追加 `-c approval_policy=never`，并在 Windows 上用 `-c windows.sandbox=<mode>` 沿用用户 Codex 配置中的沙箱实现，读不到有效值时使用 `unelevated`。沙箱禁止写入与联网，Codex 的读取范围由提示词约束。关闭源码访问时，Claude Code 工具和 Codex shell 工具均禁用。
+- `Read Project Source` 默认开启，读取到的工程文件内容会发送给所选的 AI 服务商。关闭后，分析只发送性能统计和 Marker 名称。
 
 ### HTTP 请求与凭据
 

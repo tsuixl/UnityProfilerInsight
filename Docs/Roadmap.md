@@ -25,11 +25,13 @@ v0.1.0 的目标是打通“发现卡顿、查看帧证据、按需 AI 分析”
 - 真实项目下卡顿快照的典型体积（单个快照的节点上限为 20000）
 - DeepSeek 与 OpenAI 兼容通道的真实调用（模型名以 `/models` 接口为准，JSON 输出用 `response_format`，思考等级用 `reasoning_effort`，尚未用真实 Key 验证）
 - Claude Code CLI 的真实分析调用与 `--effort`（已验证登录状态查询）
-- 四种通道读取源码的真实调用尚未验证。待检查 Claude Code 的目录访问限制、Codex 是否按提示词只读工程目录，以及 DeepSeek 与 OpenAI 兼容通道的函数调用循环。
+- 读取源码的真实调用：Claude Code 的目录访问限制、Codex 是否按提示词只读工程目录、DeepSeek 与 OpenAI 兼容通道的函数调用循环
 
 ## 已验证
 
 - Codex CLI 的真实分析调用与思考等级参数（`gpt-6.2-sol`、`-c model_reasoning_effort=high`、中文报告）
+- Codex CLI 在 Windows 只读沙箱中能执行读取命令，写入命令会被拦截（已验证 `elevated` 和 `unelevated` 两种沙箱实现）。
+- Codex CLI 带源码访问的真实分析：未附源码摘录时能自行读取工程脚本，并在报告中给出代码位置
 
 ## v0.1.0 之后
 

@@ -96,7 +96,7 @@ namespace Tsui.ProfilerInsight.UI.Views
                     enableRichText = false
                 };
                 button.AddToClassList("insight-report-location");
-                if (string.IsNullOrEmpty(AssetDatabase.AssetPathToGUID(reference.File, AssetPathToGUIDOptions.OnlyExistingAssets)))
+                if (string.IsNullOrEmpty(AssetDatabase.AssetPathToGUID(ToAssetPath(reference.File), AssetPathToGUIDOptions.OnlyExistingAssets)))
                 {
                     button.SetEnabled(false);
                     button.tooltip = "This file is not available in the project.";
@@ -131,9 +131,30 @@ namespace Tsui.ProfilerInsight.UI.Views
                 label.style.unityFontDefinition = FontDefinition.FromFont(font);
         }
 
+        private const string PackageCachePrefix = "Library/PackageCache/";
+
+        // 包缓存路径对应的资源路径是 Packages/<包名>/...；其余输入与不完整输入原样返回。
+        internal static string ToAssetPath(string file)
+        {
+            if (string.IsNullOrEmpty(file) || !file.StartsWith(PackageCachePrefix, StringComparison.OrdinalIgnoreCase))
+                return file;
+
+            var rest = file.Substring(PackageCachePrefix.Length);
+            var slash = rest.IndexOf('/');
+            if (slash <= 0 || slash == rest.Length - 1)
+                return file;
+
+            var directory = rest.Substring(0, slash);
+            var at = directory.IndexOf('@');
+            var packageName = at < 0 ? directory : directory.Substring(0, at);
+            if (packageName.Length == 0)
+                return file;
+            return "Packages/" + packageName + rest.Substring(slash);
+        }
+
         private static void OpenCodeLocation(CodeReference reference)
         {
-            var asset = AssetDatabase.LoadMainAssetAtPath(reference.File);
+            var asset = AssetDatabase.LoadMainAssetAtPath(ToAssetPath(reference.File));
             if (asset == null)
                 return;
             if (reference.Line == 0)

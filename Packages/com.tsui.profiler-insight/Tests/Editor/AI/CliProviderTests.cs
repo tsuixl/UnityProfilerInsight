@@ -184,6 +184,8 @@ namespace Tsui.ProfilerInsight.Tests.AI
                 Assert.That(After(call.Arguments, "-s"), Is.EqualTo("read-only"));
                 Assert.That(After(call.Arguments, "--disable"), Is.EqualTo("shell_tool"));
                 Assert.That(call.Arguments.Count(argument => argument == "-c"), Is.EqualTo(effort == null ? 1 : 2));
+                Assert.That(call.Arguments, Does.Not.Contain("approval_policy=never"));
+                Assert.That(call.Arguments.Any(argument => argument.StartsWith("windows.sandbox=", StringComparison.Ordinal)), Is.False);
                 if (effort == null)
                     Assert.That(call.Arguments.Any(argument => argument.StartsWith("model_reasoning_effort=", StringComparison.Ordinal)), Is.False);
                 else
@@ -198,36 +200,34 @@ namespace Tsui.ProfilerInsight.Tests.AI
                 File.WriteAllText(Path.Combine(call.Directory, After(call.Arguments, "--output-last-message")), AnalysisTestData.ValidReport);
                 return new CliProcessResult(0, "unrelated stdout");
             });
-            var provider = new CodexCliProvider(Locator(), runner, executable);
+            var provider = new CodexCliProvider(Locator(), runner, executable,
+                () => throw new AssertionException("Source-disabled requests must not read Codex config."));
 
             Assert.That(provider.Request(new AIAnalysisRequest("profile prompt", model, effort, TimeSpan.FromSeconds(180)), CancellationToken.None),
                 Is.EqualTo(AnalysisTestData.ValidReport));
             Assert.That(Directory.Exists(workingDirectory), Is.False);
         }
 
-        [TestCase(AIChannel.ClaudeCli, true, true, "claude.exe")]
-        [TestCase(AIChannel.ClaudeCli, true, false, "claude.exe")]
-        [TestCase(AIChannel.ClaudeCli, false, true, "claude.exe")]
-        [TestCase(AIChannel.ClaudeCli, false, false, "claude.exe")]
-        [TestCase(AIChannel.ClaudeCli, true, true, "claude.cmd")]
-        [TestCase(AIChannel.ClaudeCli, true, true, "claude.bat")]
-        [TestCase(AIChannel.CodexCli, true, true, "codex.cmd")]
-        [TestCase(AIChannel.CodexCli, true, false, "codex.cmd")]
-        [TestCase(AIChannel.CodexCli, false, true, "codex.cmd")]
-        [TestCase(AIChannel.CodexCli, false, false, "codex.cmd")]
-        public void CliUsesOnlyExistingSourceDirectories(AIChannel channel, bool hasAssets, bool hasPackages, string binary)
+        [TestCase(AIChannel.ClaudeCli, "claude.exe", true, null, null)]
+        [TestCase(AIChannel.ClaudeCli, "claude.exe", false, null, null)]
+        [TestCase(AIChannel.ClaudeCli, "claude.cmd", true, null, null)]
+        [TestCase(AIChannel.ClaudeCli, "claude.bat", true, null, null)]
+        [TestCase(AIChannel.CodexCli, "codex.cmd", true, "[windows]\nsandbox = \"elevated\"", "elevated")]
+        [TestCase(AIChannel.CodexCli, "codex.cmd", true, null, "unelevated")]
+        [TestCase(AIChannel.CodexCli, "codex.cmd", true, "[windows]\nsandbox = \"invalid\"", "unelevated")]
+        [TestCase(AIChannel.CodexCli, "codex.cmd", false, null, null)]
+        public void CliUsesExistingProjectRoot(AIChannel channel, string binary, bool rootExists, string config, string expectedMode)
         {
-            var projectRoot = Directory.CreateDirectory(Path.Combine(directory, "Project & %value% ^ (源码)")).FullName;
+            var projectRoot = Path.Combine(directory, "Project & %value% ^ (源码)");
+            if (rootExists)
+                Directory.CreateDirectory(projectRoot);
             var source = new ProjectSourceAccess(projectRoot);
-            var existingDirectories = new List<string>();
-            if (hasAssets)
-                existingDirectories.Add(Directory.CreateDirectory(source.Directories[0]).FullName);
-            if (hasPackages)
-                existingDirectories.Add(Directory.CreateDirectory(source.Directories[1]).FullName);
 
             var claude = channel == AIChannel.ClaudeCli;
             var claudeBatch = claude && CliExecutableLocator.IsBatchScript(binary);
-            var canRead = existingDirectories.Count != 0 && !claudeBatch;
+            var canRead = rootExists && !claudeBatch;
+            var expectSandboxOption = !claude && canRead && Environment.OSVersion.Platform == PlatformID.Win32NT;
+            var configReads = 0;
             var request = new AIAnalysisRequest("profile prompt", "chosen-model", "high", TimeSpan.FromSeconds(10), source);
             var runner = new FakeCliRunner(call =>
             {
@@ -239,10 +239,10 @@ namespace Tsui.ProfilerInsight.Tests.AI
                 {
                     Assert.That(call.Input, Does.StartWith(request.Prompt + "\n\n## Project source access\n")
                         .And.Contain("Project root: " + projectRoot)
+                        .And.Contain("You may inspect any file within the project root.")
+                        .And.Contain("access anything outside the project root")
                         .And.Contain("Assets/Scripts/Foo.cs")
                         .And.Contain(claude ? "Read, Grep, and Glob" : "rg, Get-Content, and Get-ChildItem"));
-                    foreach (var path in source.Directories)
-                        Assert.That(call.Input.Contains("\n- " + path + "\n"), Is.EqualTo(existingDirectories.Contains(path)));
                 }
                 else
                     Assert.That(call.Input, Is.EqualTo(request.Prompt));
@@ -259,8 +259,7 @@ namespace Tsui.ProfilerInsight.Tests.AI
                     if (canRead)
                     {
                         Assert.That(addDirIndex, Is.GreaterThanOrEqualTo(0));
-                        Assert.That(args.Skip(addDirIndex + 1).Take(existingDirectories.Count), Is.EqualTo(existingDirectories));
-                        Assert.That(args[addDirIndex + 1 + existingDirectories.Count], Is.EqualTo("--tools"));
+                        Assert.That(args.Skip(addDirIndex + 1).Take(2), Is.EqualTo(new[] { projectRoot, "--tools" }));
                     }
                     else
                         Assert.That(addDirIndex, Is.EqualTo(-1));
@@ -271,6 +270,18 @@ namespace Tsui.ProfilerInsight.Tests.AI
 
                 Assert.That(args.Contains("shell_tool"), Is.EqualTo(!canRead));
                 Assert.That(After(args, "-s"), Is.EqualTo("read-only"));
+                if (canRead)
+                {
+                    var approvalIndex = Array.IndexOf(args.ToArray(), "approval_policy=never");
+                    Assert.That(approvalIndex, Is.GreaterThan(0));
+                    Assert.That(args[approvalIndex - 1], Is.EqualTo("-c"));
+                    if (expectSandboxOption)
+                        Assert.That(args.Skip(approvalIndex + 1).Take(2), Is.EqualTo(new[] { "-c", "windows.sandbox=" + expectedMode }));
+                }
+                else
+                    Assert.That(args, Does.Not.Contain("approval_policy=never"));
+                Assert.That(args.Count(arg => arg.StartsWith("windows.sandbox=", StringComparison.Ordinal)),
+                    Is.EqualTo(expectSandboxOption ? 1 : 0));
                 Assert.That(args, Does.Contain("--ephemeral").And.Contain("--skip-git-repo-check")
                     .And.Contain("--ignore-user-config").And.Contain("--ignore-rules").And.Contain("--no-subagents")
                     .And.Contain("hooks").And.Contain("plugins").And.Contain("web_search=disabled")
@@ -280,9 +291,36 @@ namespace Tsui.ProfilerInsight.Tests.AI
                 File.WriteAllText(Path.Combine(call.Directory, After(args, "--output-last-message")), AnalysisTestData.ValidReport);
                 return new CliProcessResult(0);
             });
-            var provider = Create(channel, runner, MakeFile(binary));
+            var executable = MakeFile(binary);
+            IAIProvider provider = claude
+                ? new ClaudeCliProvider(Locator(), runner, executable)
+                : new CodexCliProvider(Locator(), runner, executable, () =>
+                {
+                    configReads++;
+                    return config;
+                });
 
             Assert.That(provider.Request(request, CancellationToken.None), Is.EqualTo(AnalysisTestData.ValidReport));
+            Assert.That(configReads, Is.EqualTo(expectSandboxOption ? 1 : 0));
+        }
+
+        [TestCase("[windows]\nsandbox=\"elevated\"", "elevated")]
+        [TestCase(" [windows] \r\n sandbox = 'unelevated'  # comment\r\n", "unelevated")]
+        [TestCase("[windows]\nsandbox = \"elevated\"# comment", "elevated")]
+        [TestCase("[other]\nsandbox = 'elevated'\n[windows]\nsandbox = 'unelevated'", "unelevated")]
+        [TestCase("[windows]\n[other]\nsandbox = \"elevated\"", null)]
+        [TestCase("[windows.other]\nsandbox = 'elevated'", null)]
+        [TestCase("sandbox = 'elevated'", null)]
+        [TestCase("[windows]\n# sandbox = 'elevated'", null)]
+        [TestCase("[windows]\nsandbox = 'invalid'", null)]
+        [TestCase("[windows]\nsandbox = \"elevated'", null)]
+        [TestCase("[windows]\nsandbox = elevated", null)]
+        [TestCase("[windows]", null)]
+        [TestCase("", null)]
+        [TestCase(null, null)]
+        public void ParsesOnlyValidSandboxModesFromWindowsTable(string config, string expected)
+        {
+            Assert.That(CodexCliProvider.ParseWindowsSandbox(config), Is.EqualTo(expected));
         }
 
         [TestCase(AIChannel.ClaudeCli, "high;rm")]

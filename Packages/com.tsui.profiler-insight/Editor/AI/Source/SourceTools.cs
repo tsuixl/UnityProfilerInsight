@@ -15,15 +15,15 @@ namespace Tsui.ProfilerInsight.AI
             "\"properties\":{\"query\":{\"type\":\"string\"},\"path\":{\"type\":\"string\"}}}";
         private const string ReadSchema = "{\"type\":\"object\",\"additionalProperties\":false,\"required\":[\"path\"]," +
             "\"properties\":{\"path\":{\"type\":\"string\"},\"start_line\":{\"type\":\"integer\"},\"line_count\":{\"type\":\"integer\"}}}";
-        private const string ListSchema = "{\"type\":\"object\",\"additionalProperties\":false,\"required\":[\"path\"]," +
+        private const string ListSchema = "{\"type\":\"object\",\"additionalProperties\":false," +
             "\"properties\":{\"path\":{\"type\":\"string\"}}}";
-        private const string SourceScope = " Only source files under Assets/ and Packages/ can be accessed. " +
+        private const string SourceScope = " Text files anywhere within the project root can be accessed. " +
             "Use project-relative paths, for example Assets/Scripts/Foo.cs.";
 
         public static readonly string OpenAIToolsJson = "[" +
-            Definition(SearchCode, "Find literal text in source files, optionally within a project-relative path.", SearchSchema) + "," +
-            Definition(ReadFile, "Read numbered lines from a project-relative source file. Defaults to 200 lines starting at line 1.", ReadSchema) + "," +
-            Definition(ListDirectory, "List visible entries in a project-relative source directory.", ListSchema) + "]";
+            Definition(SearchCode, "Find literal text in files. If path is omitted, search Assets/, Packages/, ProjectSettings/, and Library/PackageCache/.", SearchSchema) + "," +
+            Definition(ReadFile, "Read numbered lines from a project-relative text file. Defaults to 200 lines starting at line 1.", ReadSchema) + "," +
+            Definition(ListDirectory, "List visible entries in a project-relative directory. If path is omitted, list the project root.", ListSchema) + "]";
 
         public static string Execute(ProjectSourceAccess access, string toolName, string argumentsJson, CancellationToken cancellation)
         {
@@ -43,7 +43,7 @@ namespace Tsui.ProfilerInsight.AI
                     SearchCode => access.Search(Text(fields, "query"), Text(fields, "path", optional: true), cancellation),
                     ReadFile => access.ReadFile(Text(fields, "path"), Integer(fields, "start_line", 1),
                         Integer(fields, "line_count", 200), cancellation),
-                    _ => access.ListDirectory(Text(fields, "path"), cancellation)
+                    _ => access.ListDirectory(Text(fields, "path", optional: true), cancellation)
                 };
             }
             catch (FormatException)

@@ -142,8 +142,8 @@ namespace Tsui.ProfilerInsight.UI.Views
             });
             AddField(section, "Read Project Source", sourceAccess);
             ((INotifyValueChanged<string>)AddHint(section)).SetValueWithoutNotify(
-                "Lets the AI read scripts and shaders under Assets/ and Packages/ so it can point to specific code. " +
-                "Source text is sent to the selected AI provider. Turn this off to send only profiling statistics and marker names.");
+                "Lets the AI read files in this project (scripts, shaders, settings, and package sources) so it can point to specific code and propose fixes. " +
+                "File contents it reads are sent to the selected AI provider. Turn this off to send only profiling statistics and marker names.");
 
             var heading = new VisualElement();
             heading.AddToClassList("insight-settings__channels-heading");

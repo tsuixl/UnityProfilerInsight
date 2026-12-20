@@ -12,13 +12,15 @@ namespace Tsui.ProfilerInsight.Tests.AI
 {
     internal sealed class ProjectSourceAccessTests
     {
+        private string temporaryDirectory;
         private string root;
         private ProjectSourceAccess access;
 
         [SetUp]
         public void SetUp()
         {
-            root = Path.Combine(Path.GetTempPath(), "ProfilerInsight-" + Guid.NewGuid().ToString("N"));
+            temporaryDirectory = Path.Combine(Path.GetTempPath(), "ProfilerInsight-" + Guid.NewGuid().ToString("N"));
+            root = Path.Combine(temporaryDirectory, "Project");
             Directory.CreateDirectory(Path.Combine(root, "Assets"));
             Directory.CreateDirectory(Path.Combine(root, "Packages"));
             access = new ProjectSourceAccess(root);
@@ -27,30 +29,57 @@ namespace Tsui.ProfilerInsight.Tests.AI
         [TearDown]
         public void TearDown()
         {
-            Directory.Delete(root, recursive: true);
+            Directory.Delete(temporaryDirectory, recursive: true);
         }
 
-        [TestCase("Library/Hidden.cs")]
-        [TestCase("ProjectSettings/Hidden.cs")]
-        [TestCase("Assets/../Library/Hidden.cs")]
-        [TestCase("Assets/.. /Hidden.cs")]
-        [TestCase("/Assets/Hidden.cs")]
-        [TestCase("C:/Assets/Hidden.cs")]
-        [TestCase("C:Assets/Hidden.cs")]
-        [TestCase(@"\\host\Assets\Hidden.cs")]
-        [TestCase("Assets/Hidden.txt")]
-        [TestCase("Assets/.hidden/Hidden.cs")]
-        [TestCase("Packages/Documentation~/Hidden.cs")]
-        public void OutOfScopeOrInvisiblePathsAreRejected(string path)
+        [TestCase("../Secret.cs")]
+        [TestCase("Assets/../../Secret.cs")]
+        [TestCase("Assets/../Assets/Secret.cs")]
+        [TestCase("Assets/.. /Secret.cs")]
+        [TestCase("/Assets/Secret.cs")]
+        [TestCase("C:/Assets/Secret.cs")]
+        [TestCase("C:Assets/Secret.cs")]
+        [TestCase(@"\\host\Assets\Secret.cs")]
+        [TestCase(@"\Assets\Secret.cs")]
+        [TestCase(@"C:\Assets\Secret.cs")]
+        [TestCase(@"..\Secret.cs")]
+        [TestCase(@"Assets\..\..\Secret.cs")]
+        public void NonProjectRelativePathsAreRejected(string path)
         {
-            Write("Library/Hidden.cs", "confidential");
-            Write("ProjectSettings/Hidden.cs", "confidential");
-            Write("Assets/Hidden.txt", "confidential");
-            Write("Assets/.hidden/Hidden.cs", "confidential");
-            Write("Packages/Documentation~/Hidden.cs", "confidential");
+            File.WriteAllText(Path.Combine(temporaryDirectory, "Secret.cs"), "confidential");
+            Write("Assets/Secret.cs", "confidential");
             Assert.That(access.ReadFile(path), Does.StartWith("Error:").And.Not.Contain("confidential"));
             Assert.That(access.Search("confidential", path), Does.StartWith("Error:").And.Not.Contain("confidential"));
+            Assert.That(access.ListDirectory(path), Does.StartWith("Error:").And.Not.Contain("confidential"));
+        }
+
+        [Test]
+        public void BackslashPathsAreTreatedAsSeparators()
+        {
+            Write("Assets/Scripts/Foo.cs", "Match");
+            Assert.That(access.ReadFile(@"Assets\Scripts\Foo.cs"), Is.EqualTo("Assets/Scripts/Foo.cs (1 lines)\n1: Match\n"));
+            Assert.That(access.ListDirectory(@"Assets\Scripts"), Is.EqualTo("Assets/Scripts/Foo.cs\n"));
+            Assert.That(access.ListDirectory(@"Assets\Scripts\"), Is.EqualTo("Assets/Scripts/Foo.cs\n"));
+            Assert.That(access.Search("Match", @"Assets\Scripts"), Is.EqualTo("Assets/Scripts/Foo.cs:1: Match\n"));
+            Assert.That(access.Search("Match", @"Assets\Scripts\Foo.cs"), Is.EqualTo("Assets/Scripts/Foo.cs:1: Match\n"));
+        }
+
+        [Test]
+        public void DotFilesAndDirectoriesAreInvisible()
+        {
+            Write("Assets/.hidden/Secret.cs", "confidential");
+            Write("Assets/.env", "confidential");
+            Write(".git/config", "confidential");
+            Assert.That(access.ListDirectory(), Does.Not.Contain(".git"));
+            Assert.That(access.ListDirectory("Assets"), Is.EqualTo("No visible entries."));
+            Assert.That(access.ListDirectory("Assets/.hidden"), Does.StartWith("Error:"));
+            foreach (var path in new[] { "Assets/.hidden/Secret.cs", "Assets/.env", ".git/config" })
+            {
+                Assert.That(access.ReadFile(path), Does.StartWith("Error:").And.Not.Contain("confidential"));
+                Assert.That(access.Search("confidential", path), Does.StartWith("Error:").And.Not.Contain("confidential"));
+            }
             Assert.That(access.Search("confidential"), Is.EqualTo("No matches found."));
+            Assert.That(access.Search("confidential", "."), Is.EqualTo("No matches found."));
         }
 
         [Test]
@@ -58,15 +87,39 @@ namespace Tsui.ProfilerInsight.Tests.AI
         {
             Write("Assets/Scripts/Example.CS", "content");
             Write("Assets/Effect.shader", "shader");
-            Write("Assets/ignore.txt", "ignored");
+            Write("Assets/texture.png", "listed");
             Write("Assets/.hidden/Example.cs", "ignored");
-            Write("Assets/Samples~/Example.cs", "ignored");
+            Write("Assets/Samples~/Example.cs", "listed");
             Assert.That(access.ProjectRoot, Is.EqualTo(root));
-            Assert.That(access.Directories, Is.EqualTo(new[] { Path.Combine(root, "Assets"), Path.Combine(root, "Packages") }));
-            Assert.That(access.ReadFile(Path.Combine(root, "Assets", "Effect.shader")), Does.StartWith("Error:"));
-            Assert.That(access.ReadFile(@"./Assets\Scripts\Example.CS"), Is.EqualTo("Assets/Scripts/Example.CS (1 lines)\n1: content\n"));
+            var absolutePath = Path.Combine(root, "Assets", "Effect.shader");
+            Assert.That(access.ReadFile(absolutePath), Does.StartWith("Error:").And.Not.Contain("shader\n"));
+            Assert.That(access.Search("shader", absolutePath), Does.StartWith("Error:").And.Not.Contain("shader\n"));
+            Assert.That(access.ReadFile("./Assets/Scripts/Example.CS"), Is.EqualTo("Assets/Scripts/Example.CS (1 lines)\n1: content\n"));
             Assert.That(access.ListDirectory("Assets/").Split('\n').Where(line => line.Length != 0),
-                Is.EquivalentTo(new[] { "Assets/Scripts/", "Assets/Effect.shader" }));
+                Is.EquivalentTo(new[] { "Assets/Scripts/", "Assets/Effect.shader", "Assets/texture.png", "Assets/Samples~/" }));
+        }
+
+        [TestCase("ProjectSettings", "ProjectSettings.asset")]
+        [TestCase("Library/PackageCache/com.example", "Script.cs")]
+        [TestCase("Packages/Documentation~", "Guide.md")]
+        [TestCase("Docs/Nested", "README")]
+        [TestCase("Docs/Nested", "Settings.custom")]
+        public void ListsAndReadsTextAnywhereWithinProject(string directory, string file)
+        {
+            var path = directory + "/" + file;
+            Write(path, "content");
+            Assert.That(access.ListDirectory(directory), Is.EqualTo(path + "\n"));
+            Assert.That(access.ReadFile(path), Is.EqualTo(path + " (1 lines)\n1: content\n"));
+        }
+
+        [TestCase(null)]
+        [TestCase("")]
+        [TestCase(".")]
+        public void ListsProjectRoot(string path)
+        {
+            Write("README.md", "content");
+            Assert.That(access.ListDirectory(path).Split(new[] { '\n' }, StringSplitOptions.RemoveEmptyEntries),
+                Is.EquivalentTo(new[] { "Assets/", "Packages/", "README.md" }));
         }
 
         [Test]
@@ -74,8 +127,9 @@ namespace Tsui.ProfilerInsight.Tests.AI
         {
             for (var i = 0; i < 201; i++)
                 Write($"Assets/Source{i}.cs", string.Empty);
-            Assert.That(access.ListDirectory("Assets").Split('\n').Count(line => line.EndsWith(".cs", StringComparison.Ordinal)),
-                Is.EqualTo(200));
+            var listing = access.ListDirectory("Assets");
+            Assert.That(listing.Split('\n').Count(line => line.EndsWith(".cs", StringComparison.Ordinal)), Is.EqualTo(200));
+            Assert.That(listing, Does.EndWith("More entries omitted."));
         }
 
         [Test]
@@ -89,6 +143,33 @@ namespace Tsui.ProfilerInsight.Tests.AI
             Assert.That(access.Search("[foo]", "Assets/Scripts"), Is.EqualTo(match));
             Assert.That(access.Search("[foo]", "Assets/Scripts/Example.cs"), Is.EqualTo(match));
             Assert.That(access.Search("[foo]"), Does.Contain(match).And.Contain("Packages/Shader.hlsl:1: [foo]"));
+        }
+
+        [Test]
+        public void SearchTraversesDefaultRootsInOrderAndSkipsNoisyFiles()
+        {
+            Write("Assets/Scripts/Nested/A.cs", "Match");
+            Write("Packages/P.json", "Match");
+            Write("ProjectSettings/Settings.txt", "Match");
+            Write("Library/PackageCache/com.example/C.cs", "Match");
+            Write("Assets/A.cs.meta", "Match");
+            Write("Assets/Texture.PNG", "Match");
+            Write("Assets/Resource.asset", "Match");
+            Write("Assets/Resource.prefab", "Match");
+            Write("Packages/Samples~/S.cs", "Match");
+            Write("Docs/Other.md", "Match");
+            Assert.That(access.Search("Match"), Is.EqualTo("Assets/Scripts/Nested/A.cs:1: Match\nPackages/P.json:1: Match\n" +
+                "ProjectSettings/Settings.txt:1: Match\nLibrary/PackageCache/com.example/C.cs:1: Match\n"));
+            Assert.That(access.Search("Match", "Assets"), Is.EqualTo("Assets/Scripts/Nested/A.cs:1: Match\n"));
+            Assert.That(access.Search("Match", "Docs"), Is.EqualTo("Docs/Other.md:1: Match\n"));
+        }
+
+        [TestCase("Assets/Resource.prefab")]
+        [TestCase("ProjectSettings/Settings.asset")]
+        public void ExplicitFileSearchIncludesUnitySerializedFiles(string path)
+        {
+            Write(path, "Match");
+            Assert.That(access.Search("Match", path), Is.EqualTo(path + ":1: Match\n"));
         }
 
         [Test]
@@ -116,12 +197,15 @@ namespace Tsui.ProfilerInsight.Tests.AI
         }
 
         [Test]
-        public void RejectsOversizedAndInvalidUtf8Files()
+        public void DistinguishesOversizedFilesFromNonTextFiles()
         {
-            Write("Assets/Large.cs", new string('x', 1024 * 1024 + 1));
-            File.WriteAllBytes(Path.Combine(root, "Assets", "Invalid.cs"), new byte[] { 0xc3, 0x28 });
-            Assert.That(access.ReadFile("Assets/Large.cs"), Does.StartWith("Error:").And.Contain("1 MB"));
-            Assert.That(access.ReadFile("Assets/Invalid.cs"), Does.StartWith("Error:").And.Contain("UTF-8"));
+            Write("Assets/Large.txt", new string('x', 1024 * 1024 + 1));
+            Write("Assets/Nul.txt", "secret\0value");
+            File.WriteAllBytes(Path.Combine(root, "Assets", "Invalid.txt"), new byte[] { 0xc3, 0x28 });
+            Assert.That(access.ReadFile("Assets/Large.txt"), Does.StartWith("Error:").And.Contain("1 MB"));
+            Assert.That(access.ReadFile("Assets/Invalid.txt"), Does.StartWith("Error:").And.Contain("not a text file"));
+            Assert.That(access.ReadFile("Assets/Nul.txt"), Does.StartWith("Error:").And.Contain("not a text file").And.Not.Contain("secret"));
+            Assert.That(access.Search("secret"), Is.EqualTo("No matches found."));
         }
 
         [Test]
@@ -159,8 +243,14 @@ namespace Tsui.ProfilerInsight.Tests.AI
             var names = functions.Select(function => JsonFields.ReadString(function["name"]));
             Assert.That(names, Is.EqualTo(new[] { "search_code", "read_file", "list_directory" }));
             foreach (var function in functions)
-                Assert.That(JsonFields.ReadString(function["description"]), Does.Contain("Assets/").And.Contain("Packages/")
+                Assert.That(JsonFields.ReadString(function["description"]), Does.Contain("Text files anywhere within the project root")
                     .And.Contain("project-relative").And.Contain("Assets/Scripts/Foo.cs"));
+            Assert.That(JsonFields.ReadString(functions[0]["description"]), Does.Contain("If path is omitted, search Assets/, Packages/, " +
+                "ProjectSettings/, and Library/PackageCache/"));
+            Assert.That(JsonFields.ReadString(functions[2]["description"]), Does.Contain("If path is omitted, list the project root"));
+            var listSchema = JsonFields.ReadObject(functions[2]["parameters"]);
+            Assert.That(listSchema.ContainsKey("required"), Is.False);
+            Assert.That(JsonFields.ReadObject(listSchema["properties"]).ContainsKey("path"), Is.True);
             Assert.That(Execute("search_code", "{\"query\":\"val\\u0075e 201\"}"), Is.EqualTo("Assets/Example.cs:201: Value 201\n"));
             Assert.That(Execute("search_code", "{\"query\":\"201\",\"path\":\"Packages\"}"), Is.EqualTo("No matches found."));
             Assert.That(Execute("read_file", "{\"path\":\"Assets/Example.cs\"}"), Does.Contain("1: Value 1\n")
@@ -170,10 +260,20 @@ namespace Tsui.ProfilerInsight.Tests.AI
             Assert.That(Execute("list_directory", "{\"path\":\"Assets\"}"), Is.EqualTo("Assets/Example.cs\n"));
         }
 
+        [TestCase("{}")]
+        [TestCase("{\"path\":null}")]
+        [TestCase("{\"path\":\"\"}")]
+        public void OptionalListPathUsesProjectRoot(string json)
+        {
+            Write("README.md", "content");
+            Assert.That(Execute("list_directory", json).Split(new[] { '\n' }, StringSplitOptions.RemoveEmptyEntries),
+                Is.EquivalentTo(new[] { "Assets/", "Packages/", "README.md" }));
+        }
+
         [TestCase("null")]
         [TestCase("\"\"")]
         [TestCase("\" \\t \"")]
-        public void EmptyOptionalSearchPathUsesBothSourceRoots(string path)
+        public void EmptyOptionalSearchPathUsesDefaultSearchRoots(string path)
         {
             Write("Assets/Example.cs", "SearchHere");
             Write("Packages/Other.cs", "SearchHere");
@@ -199,8 +299,7 @@ namespace Tsui.ProfilerInsight.Tests.AI
         [TestCase("read_file", "{\"path\":\"Assets/Example.cs\",\"start_line\":\"2\"}")]
         [TestCase("read_file", "{\"line_count\":1}")]
         [TestCase("list_directory", "[]")]
-        [TestCase("list_directory", "{}")]
-        [TestCase("list_directory", "{\"path\":null}")]
+        [TestCase("list_directory", "{\"path\":5}")]
         public void InvalidToolInputsReturnErrors(string tool, string json)
         {
             Assert.That(Execute(tool, json), Does.StartWith("Error:"));
@@ -249,6 +348,28 @@ namespace Tsui.ProfilerInsight.Tests.AI
             Assert.That(excerpt, Does.StartWith("--- Packages/Foo.cs (lines 3-9)")
                 .And.Contain("marker \"Game.Foo.Update() [Coroutine: \\\"MoveNext\\\"\\u000a]\"")
                 .And.Contain("7:             Print").And.EndWith("9:     }\n").And.Not.Contain("Other"));
+        }
+
+        [Test]
+        public void ExcerptFindsFileNamesInPackageCacheAfterProjectScripts()
+        {
+            Write("Library/PackageCache/com.example/Foo.cs", "class Foo { }");
+            Assert.That(Build("Foo.Update()"), Does.StartWith("--- Library/PackageCache/com.example/Foo.cs"));
+
+            Write("Packages/com.example/Foo.cs", "class Foo { }");
+            Assert.That(Build("Foo.Update()"), Does.StartWith("--- Packages/com.example/Foo.cs"));
+
+            Write("Assets/Deep/Scripts/Foo.cs", "class Foo { }");
+            Assert.That(Build("Foo.Update()"), Does.StartWith("--- Assets/Deep/Scripts/Foo.cs"));
+        }
+
+        [Test]
+        public void ExcerptIgnoresDeclarationsInPackageCacheAndSkippedPaths()
+        {
+            Write("Library/PackageCache/com.example/Other.cs", "class Foo { }");
+            Write("Packages/Samples~/Other.cs", "class Foo { }");
+            Write("Assets/.hidden/Foo.cs", "class Foo { }");
+            Assert.That(Build("Foo.Update()"), Is.Empty);
         }
 
         [Test]

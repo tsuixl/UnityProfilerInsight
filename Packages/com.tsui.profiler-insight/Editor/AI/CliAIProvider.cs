@@ -2,7 +2,6 @@ using System;
 using System.Collections.Generic;
 using System.ComponentModel;
 using System.IO;
-using System.Linq;
 using System.Security;
 using System.Text;
 using System.Threading;
@@ -77,22 +76,23 @@ namespace Tsui.ProfilerInsight.AI
         protected abstract string RequestInDirectory(string executable, AIAnalysisRequest request, string effort,
             string directory, CancellationToken cancellation);
 
-        protected static string[] ExistingSourceDirectories(AIAnalysisRequest request)
+        protected static string ExistingProjectRoot(AIAnalysisRequest request)
         {
-            return request.Source?.Directories.Where(Directory.Exists).ToArray() ?? Array.Empty<string>();
+            var projectRoot = request.Source?.ProjectRoot;
+            return Directory.Exists(projectRoot) ? projectRoot : null;
         }
 
-        protected static string BuildSourcePrompt(AIAnalysisRequest request, IReadOnlyList<string> sourceDirectories,
+        protected static string BuildSourcePrompt(AIAnalysisRequest request, string projectRoot,
             string toolInstruction)
         {
-            if (sourceDirectories.Count == 0)
+            if (projectRoot == null)
                 return request.Prompt;
 
             return request.Prompt + "\n\n## Project source access\n" +
-                $"Project root: {request.Source.ProjectRoot}\n" +
-                "Read-only source directories (only these):\n- " + string.Join("\n- ", sourceDirectories) + "\n" +
+                $"Project root: {projectRoot}\n" +
+                "You may inspect any file within the project root.\n" +
                 toolInstruction + "\n" +
-                "Inspect files only. Do not modify, create, or delete files, access anything outside the listed directories, " +
+                "Inspect files only. Do not modify, create, or delete files, access anything outside the project root, " +
                 "use the network, or launch other programs.\n" +
                 "In the report, use paths relative to the project root with / separators, for example Assets/Scripts/Foo.cs.";
         }

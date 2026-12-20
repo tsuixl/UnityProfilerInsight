@@ -270,6 +270,23 @@ namespace Tsui.ProfilerInsight.Tests.UI
             Assert.That(AIReportView.GetSelectedText(text, cursorIndex, selectIndex), Is.EqualTo(expected));
         }
 
+        [TestCase("Library/PackageCache/com.unity.render-pipelines.universal@14.0.11/Runtime/Foo.cs", "Packages/com.unity.render-pipelines.universal/Runtime/Foo.cs")]
+        [TestCase("Library/PackageCache/com.unity.foo@3f2a9c1b7d/Editor/A/B.cs", "Packages/com.unity.foo/Editor/A/B.cs")]
+        [TestCase("Library/PackageCache/com.unity.foo/Runtime/Foo.cs", "Packages/com.unity.foo/Runtime/Foo.cs")]
+        [TestCase("library/packagecache/com.unity.foo@1.0.0/Runtime/Foo.cs", "Packages/com.unity.foo/Runtime/Foo.cs")]
+        [TestCase("Assets/Scripts/Foo.cs", "Assets/Scripts/Foo.cs")]
+        [TestCase("Packages/com.tsui.profiler-insight/Editor/Foo.cs", "Packages/com.tsui.profiler-insight/Editor/Foo.cs")]
+        [TestCase("Library/PackageCache/", "Library/PackageCache/")]
+        [TestCase("Library/PackageCache/com.unity.foo@1.0.0", "Library/PackageCache/com.unity.foo@1.0.0")]
+        [TestCase("Library/PackageCache/com.unity.foo@1.0.0/", "Library/PackageCache/com.unity.foo@1.0.0/")]
+        [TestCase("Library/PackageCache/@1.0.0/Foo.cs", "Library/PackageCache/@1.0.0/Foo.cs")]
+        [TestCase("", "")]
+        [TestCase(null, null)]
+        public void ToAssetPathMapsPackageCacheOnly(string file, string expected)
+        {
+            Assert.That(AIReportView.ToAssetPath(file), Is.EqualTo(expected));
+        }
+
         [TestCase(true)]
         [TestCase(false)]
         public void ShowsEmptyCodeLocationsOnlyWhenSourceWasUsed(bool usedSource)

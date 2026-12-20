@@ -2,6 +2,7 @@ using System;
 using System.Collections.Generic;
 using System.Globalization;
 using System.IO;
+using System.Linq;
 using System.Security;
 using System.Text;
 using System.Threading;
@@ -17,11 +18,22 @@ namespace Tsui.ProfilerInsight.AI
         private const int MaxFileBytes = 1024 * 1024;
         private const int MaxSearchMatches = 50;
         private const int MaxDirectoryEntries = 200;
-        private const string InvalidPath = "Error: specify a visible source path under Assets or Packages.";
+        private const string InvalidPath = "Error: specify a visible path within the project root.";
+        private const string NonTextFile = "Error: the source file is not a text file (expected UTF-8 without NUL characters).";
+        private const string PackageCachePath = "Library/PackageCache";
         private static readonly Encoding Utf8 = new UTF8Encoding(false, true);
-        private static readonly string[] ScopeNames = { "Assets", "Packages" };
-        private static readonly HashSet<string> Extensions = new HashSet<string>(StringComparer.OrdinalIgnoreCase)
-            { ".cs", ".shader", ".hlsl", ".cginc", ".compute", ".asmdef" };
+        private static readonly string[] DefaultSearchPaths = { "Assets", "Packages", "ProjectSettings", PackageCachePath };
+        private static readonly string[] ProjectScriptPaths = { "Assets", "Packages" };
+        private static readonly string[] PackageScriptPaths = { PackageCachePath };
+        private static readonly HashSet<string> SkippedSearchExtensions = new HashSet<string>(StringComparer.OrdinalIgnoreCase)
+        {
+            ".meta", ".png", ".jpg", ".jpeg", ".tga", ".psd", ".exr", ".hdr", ".gif", ".bmp", ".tif", ".tiff",
+            ".fbx", ".obj", ".blend", ".dll", ".so", ".dylib", ".exe", ".pdb", ".mdb", ".a", ".lib", ".bundle",
+            ".mp3", ".wav", ".ogg", ".aiff", ".mp4", ".mov", ".webm", ".ttf", ".otf", ".zip", ".7z", ".gz",
+            ".unitypackage", ".bytes", ".bin", ".raw", ".data", ".snap", ".pinsight",
+            ".asset", ".prefab", ".unity", ".mat", ".anim", ".controller", ".lighting", ".cubemap",
+            ".renderTexture", ".physicMaterial"
+        };
         private static readonly StringComparison PathComparison = Path.DirectorySeparatorChar == '\\'
             ? StringComparison.OrdinalIgnoreCase : StringComparison.Ordinal;
 
@@ -42,11 +54,9 @@ namespace Tsui.ProfilerInsight.AI
             var trimmed = fullPath.TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar);
             ProjectRoot = trimmed.Length < Path.GetPathRoot(fullPath).Length ? Path.GetPathRoot(fullPath) : trimmed;
             rootPrefix = trimmed + Path.DirectorySeparatorChar;
-            Directories = Array.AsReadOnly(new[] { Path.Combine(ProjectRoot, ScopeNames[0]), Path.Combine(ProjectRoot, ScopeNames[1]) });
         }
 
         public string ProjectRoot { get; }
-        public IReadOnlyList<string> Directories { get; }
 
         public string Search(string query, string path = null, CancellationToken cancellation = default)
         {
@@ -58,14 +68,14 @@ namespace Tsui.ProfilerInsight.AI
                 DirectoryInfo directory = null;
                 IEnumerable<FileSystemInfo> files;
                 if (path == null)
-                    files = EnumerateSourceFiles(cancellation);
+                    files = WalkPaths(DefaultSearchPaths, cancellation);
                 else
                 {
                     var entry = Resolve(path, cancellation);
                     if (entry == null)
                         return InvalidPath;
                     directory = entry as DirectoryInfo;
-                    files = directory == null ? new[] { entry } : Walk(new[] { directory }, cancellation);
+                    files = directory == null ? new[] { entry } : Walk(directory, cancellation);
                 }
 
                 var result = new StringBuilder();
@@ -125,11 +135,11 @@ namespace Tsui.ProfilerInsight.AI
             }, cancellation);
         }
 
-        public string ListDirectory(string path, CancellationToken cancellation = default)
+        public string ListDirectory(string path = null, CancellationToken cancellation = default)
         {
             return Execute(() =>
             {
-                if (!(Resolve(path, cancellation) is DirectoryInfo directory))
+                if (!(Resolve(string.IsNullOrEmpty(path) ? "." : path, cancellation) is DirectoryInfo directory))
                     return InvalidPath;
 
                 var result = new StringBuilder();
@@ -137,7 +147,7 @@ namespace Tsui.ProfilerInsight.AI
                 foreach (var entry in VisibleEntries(directory, cancellation))
                 {
                     if (count++ >= MaxDirectoryEntries)
-                        break;
+                        return result.Append("More entries omitted.").ToString();
                     result.Append(RelativePath(entry));
                     if (entry is DirectoryInfo)
                         result.Append('/');
@@ -147,23 +157,29 @@ namespace Tsui.ProfilerInsight.AI
             }, cancellation);
         }
 
-        internal IEnumerable<FileSystemInfo> EnumerateSourceFiles(CancellationToken cancellation)
+        internal IEnumerable<FileSystemInfo> EnumerateScripts(bool packageCache, CancellationToken cancellation)
         {
-            var roots = new List<DirectoryInfo>();
-            foreach (var directory in Directories)
-            {
-                cancellation.ThrowIfCancellationRequested();
-                var root = new DirectoryInfo(directory);
-                if (root.Exists && IsVisible(root))
-                    roots.Add(root);
-            }
+            return WalkPaths(packageCache ? PackageScriptPaths : ProjectScriptPaths, cancellation)
+                .Where(file => file.Extension.Equals(".cs", StringComparison.OrdinalIgnoreCase)).Take(MaxScannedFiles);
+        }
 
-            var count = 0;
-            foreach (var file in Walk(roots, cancellation))
+        private IEnumerable<FileSystemInfo> WalkPaths(IEnumerable<string> paths, CancellationToken cancellation)
+        {
+            foreach (var path in paths)
             {
-                if (count++ >= MaxScannedFiles)
-                    yield break;
-                yield return file;
+                DirectoryInfo directory;
+                try
+                {
+                    directory = Resolve(path, cancellation) as DirectoryInfo;
+                }
+                catch (Exception error) when (IsFileError(error))
+                {
+                    continue;
+                }
+                if (directory == null)
+                    continue;
+                foreach (var file in Walk(directory, cancellation))
+                    yield return file;
             }
         }
 
@@ -175,7 +191,7 @@ namespace Tsui.ProfilerInsight.AI
         {
             cancellation.ThrowIfCancellationRequested();
             lines = null;
-            error = "Error: could not read the source file as UTF-8.";
+            error = "Error: could not read the source file.";
             try
             {
                 // 读取前重新检查文件属性，且即使文件在读取中增长也保持字节上限。
@@ -208,7 +224,13 @@ namespace Tsui.ProfilerInsight.AI
                 }
 
                 var bom = offset >= 3 && bytes[0] == 0xef && bytes[1] == 0xbb && bytes[2] == 0xbf ? 3 : 0;
-                using var reader = new StringReader(Utf8.GetString(bytes, bom, offset - bom));
+                var text = Utf8.GetString(bytes, bom, offset - bom);
+                if (text.IndexOf('\0') >= 0)
+                {
+                    error = NonTextFile;
+                    return false;
+                }
+                using var reader = new StringReader(text);
                 lines = new List<string>();
                 string line;
                 while ((line = reader.ReadLine()) != null)
@@ -218,6 +240,11 @@ namespace Tsui.ProfilerInsight.AI
                 }
                 error = null;
                 return true;
+            }
+            catch (DecoderFallbackException)
+            {
+                error = NonTextFile;
+                return false;
             }
             catch (Exception failure) when (IsFileError(failure))
             {
@@ -271,51 +298,44 @@ namespace Tsui.ProfilerInsight.AI
 
         private FileSystemInfo Resolve(string path, CancellationToken cancellation)
         {
+            cancellation.ThrowIfCancellationRequested();
             if (string.IsNullOrWhiteSpace(path))
                 return null;
+            // 模型可能按 Windows 习惯写反斜杠，统一当作分隔符；以 \ 或 \\ 开头的路径替换后仍会被拒绝
+            path = path.Replace('\\', '/');
+            if (path.StartsWith("/", StringComparison.Ordinal))
+                return null;
 
-            var relative = path.Replace('\\', '/').TrimEnd('/');
+            var relative = path.TrimEnd('/');
             var offset = 0;
             while (offset + 1 < relative.Length && relative[offset] == '.' && relative[offset + 1] == '/')
                 offset += 2;
             relative = relative.Substring(offset);
-            if (relative.StartsWith("/", StringComparison.Ordinal))
+            var root = new DirectoryInfo(ProjectRoot);
+            if (!root.Exists || (root.Attributes & FileAttributes.ReparsePoint) != 0)
                 return null;
+            if (relative == ".")
+                return root;
 
             var segments = relative.Split('/');
-            var scope = Array.FindIndex(ScopeNames,
-                name => name.Equals(segments[0], PathComparison));
-            if (scope < 0)
-                return null;
-
-            var absolute = Directories[scope];
-            FileSystemInfo entry = new DirectoryInfo(absolute);
+            FileSystemInfo entry = root;
             for (var index = 0; index < segments.Length; index++)
             {
                 cancellation.ThrowIfCancellationRequested();
-                if (index != 0)
+                var name = segments[index];
+                if (!(entry is DirectoryInfo parent) || !IsValidSegment(name))
+                    return null;
+                // 使用枚举得到的实际名称，避免 Windows 短文件名绕过目录过滤。
+                entry = null;
+                foreach (var candidate in parent.EnumerateFileSystemInfos(name))
                 {
-                    var name = segments[index];
-                    if (!IsValidSegment(name))
-                        return null;
-                    var parent = (DirectoryInfo)entry;
-                    absolute = Path.GetFullPath(Path.Combine(absolute, name));
-                    if (!absolute.StartsWith(Directories[scope] + Path.DirectorySeparatorChar, PathComparison))
-                        return null;
-                    // 使用枚举得到的实际名称，避免 Windows 短文件名绕过目录过滤。
-                    entry = null;
-                    foreach (var candidate in parent.EnumerateFileSystemInfos(name))
-                    {
-                        cancellation.ThrowIfCancellationRequested();
-                        if (!candidate.Name.Equals(name, PathComparison))
-                            continue;
-                        entry = candidate;
-                        break;
-                    }
-                    if (entry == null)
-                        return null;
+                    cancellation.ThrowIfCancellationRequested();
+                    if (!candidate.Name.Equals(name, PathComparison))
+                        continue;
+                    entry = candidate;
+                    break;
                 }
-                if (!IsVisible(entry) || (index < segments.Length - 1 && !(entry is DirectoryInfo)))
+                if (entry == null || !entry.FullName.StartsWith(rootPrefix, PathComparison) || !IsVisible(entry))
                     return null;
             }
 
@@ -335,11 +355,15 @@ namespace Tsui.ProfilerInsight.AI
 
         private static bool IsVisible(FileSystemInfo entry)
         {
-            if (!IsValidSegment(entry.Name) || (entry.Attributes & FileAttributes.ReparsePoint) != 0)
+            try
+            {
+                return !entry.Name.StartsWith(".", StringComparison.Ordinal) && IsValidSegment(entry.Name) &&
+                    (entry.Attributes & FileAttributes.ReparsePoint) == 0;
+            }
+            catch (Exception error) when (IsFileError(error))
+            {
                 return false;
-            return entry is DirectoryInfo
-                ? !entry.Name.StartsWith(".", StringComparison.Ordinal) && !entry.Name.EndsWith("~", StringComparison.Ordinal)
-                : Extensions.Contains(entry.Extension);
+            }
         }
 
         private static IEnumerable<FileSystemInfo> VisibleEntries(DirectoryInfo directory, CancellationToken cancellation)
@@ -352,15 +376,17 @@ namespace Tsui.ProfilerInsight.AI
             }
         }
 
-        private static IEnumerable<FileSystemInfo> Walk(IEnumerable<DirectoryInfo> roots, CancellationToken cancellation)
+        private static IEnumerable<FileSystemInfo> Walk(DirectoryInfo root, CancellationToken cancellation)
         {
-            var pending = new Queue<DirectoryInfo>(roots);
+            var pending = new Queue<DirectoryInfo>();
+            pending.Enqueue(root);
             while (pending.Count != 0)
             {
                 cancellation.ThrowIfCancellationRequested();
                 var directory = pending.Dequeue();
                 directory.Refresh();
-                if (!directory.Exists || !IsVisible(directory))
+                if (!directory.Exists || (directory.Attributes & FileAttributes.ReparsePoint) != 0 ||
+                    directory.Name.EndsWith("~", StringComparison.Ordinal))
                     continue;
 
                 using var entries = VisibleEntries(directory, cancellation).GetEnumerator();
@@ -380,7 +406,7 @@ namespace Tsui.ProfilerInsight.AI
 
                     if (entry is DirectoryInfo child)
                         pending.Enqueue(child);
-                    else
+                    else if (!SkippedSearchExtensions.Contains(entry.Extension))
                         yield return entry;
                 }
             }

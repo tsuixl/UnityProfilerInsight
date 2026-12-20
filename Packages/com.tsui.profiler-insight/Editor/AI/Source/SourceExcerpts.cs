@@ -42,9 +42,9 @@ namespace Tsui.ProfilerInsight.AI
 
             try
             {
-                var files = access.EnumerateSourceFiles(cancellation)
-                    .Where(file => file.Extension.Equals(".cs", StringComparison.OrdinalIgnoreCase)).ToArray();
-                LocateFiles(hotspots, files, cancellation);
+                var files = access.EnumerateScripts(packageCache: false, cancellation).ToArray();
+                LocateByFileName(hotspots, files.Concat(access.EnumerateScripts(packageCache: true, cancellation)), cancellation);
+                LocateByContent(hotspots, files, cancellation);
 
                 var result = new StringBuilder();
                 var wholeFiles = new HashSet<string>(StringComparer.Ordinal);
@@ -126,17 +126,26 @@ namespace Tsui.ProfilerInsight.AI
             return true;
         }
 
-        private static void LocateFiles(List<Hotspot> hotspots, FileSystemInfo[] files, CancellationToken cancellation)
+        private static void LocateByFileName(List<Hotspot> hotspots, IEnumerable<FileSystemInfo> files, CancellationToken cancellation)
         {
+            var remaining = hotspots.Count;
             foreach (var file in files)
             {
                 cancellation.ThrowIfCancellationRequested();
                 var name = Path.GetFileNameWithoutExtension(file.Name);
                 foreach (var hotspot in hotspots)
-                    if (hotspot.File == null && name.Equals(hotspot.Type, StringComparison.OrdinalIgnoreCase))
-                        hotspot.File = file;
+                {
+                    if (hotspot.File != null || !name.Equals(hotspot.Type, StringComparison.OrdinalIgnoreCase))
+                        continue;
+                    hotspot.File = file;
+                    if (--remaining == 0)
+                        return;
+                }
             }
+        }
 
+        private static void LocateByContent(List<Hotspot> hotspots, FileSystemInfo[] files, CancellationToken cancellation)
+        {
             var unresolved = hotspots.Where(hotspot => hotspot.File == null).ToList();
             foreach (var file in files)
             {
