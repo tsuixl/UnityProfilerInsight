@@ -117,3 +117,16 @@
     flex-wrap: wrap;
     margin-top: 8px;
 }
+
+/* Unity 默认把排序箭头放在标题上方，会让表头变高，这里叠放到标题右侧。 */
+.unity-multi-column-header__column__sort-indicator {
+    position: absolute;
+    top: 0;
+    bottom: 0;
+    right: 2px;
+}
+
+.unity-multi-column-header__column--sorted-ascending .unity-multi-column-header__column__title,
+.unity-multi-column-header__column--sorted-descending .unity-multi-column-header__column__title {
+    padding-right: 16px;
+}

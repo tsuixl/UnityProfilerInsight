@@ -11,23 +11,20 @@ namespace Tsui.ProfilerInsight.UI.Views
     {
         private readonly MultiColumnListView list;
         private readonly List<CaptureRecord> rows;
+        private readonly Func<CaptureRecord, AIAnalysisStatus> analysisStatus;
 
         public CaptureListView(MultiColumnListView list, IReadOnlyList<CaptureRecord> records, Action<CaptureRecord> exportJson,
             Func<CaptureRecord, AIAnalysisStatus> analysisStatus)
         {
             this.list = list;
+            this.analysisStatus = analysisStatus;
             rows = records.ToList();
             BindCell("time", record => FormatTime(record.TimeSeconds), true);
             BindCell("frame", record => record.PeakFrame.ToString(CultureInfo.InvariantCulture), true);
             BindCell("duration", record => InsightViewLayout.Milliseconds(record.PeakDurationMs), true);
             BindCell("frames", record => record.FrameCount.ToString(CultureInfo.InvariantCulture), true);
             BindCell("source", record => record.Source == CaptureSource.Manual ? "Manual" : "Auto");
-            BindCell("ai", record => analysisStatus(record).State switch
-            {
-                AIAnalysisState.Running => "Running",
-                AIAnalysisState.Failed => "Failed",
-                _ => record.HasAIReport ? "Done" : string.Empty
-            });
+            BindCell("ai", AIText);
             list.itemsSource = rows;
             list.selectionChanged += _ => SelectionChanged?.Invoke(SelectedRecord);
             list.columnSortingChanged += () => RefreshRows(SelectedRecord);
@@ -99,9 +96,15 @@ namespace Tsui.ProfilerInsight.UI.Views
             {
                 foreach (var sort in sortedColumns)
                 {
-                    var comparison = sort.column.name == "duration"
-                        ? left.PeakDurationMs.CompareTo(right.PeakDurationMs)
-                        : left.TimeSeconds.CompareTo(right.TimeSeconds);
+                    var comparison = sort.column.name switch
+                    {
+                        "frame" => left.PeakFrame.CompareTo(right.PeakFrame),
+                        "duration" => left.PeakDurationMs.CompareTo(right.PeakDurationMs),
+                        "frames" => left.FrameCount.CompareTo(right.FrameCount),
+                        "source" => left.Source.CompareTo(right.Source),
+                        "ai" => string.CompareOrdinal(AIText(left), AIText(right)),
+                        _ => left.TimeSeconds.CompareTo(right.TimeSeconds)
+                    };
                     if (comparison != 0)
                         return sort.direction == SortDirection.Ascending ? comparison : -comparison;
                 }
@@ -115,6 +118,16 @@ namespace Tsui.ProfilerInsight.UI.Views
 
             list.SetSelectionWithoutNotify(index >= 0 ? new[] { index } : Array.Empty<int>());
             list.RefreshItems();
+        }
+
+        private string AIText(CaptureRecord record)
+        {
+            return analysisStatus(record).State switch
+            {
+                AIAnalysisState.Running => "Running",
+                AIAnalysisState.Failed => "Failed",
+                _ => record.HasAIReport ? "Done" : string.Empty
+            };
         }
 
         private static string FormatTime(double timeSeconds)

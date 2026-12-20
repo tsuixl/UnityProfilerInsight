@@ -1,3 +1,5 @@
+using System.Collections;
+using System.Collections.Generic;
 using System.Globalization;
 using System.Linq;
 using System.Reflection;
@@ -9,6 +11,7 @@ using Tsui.ProfilerInsight.Tests.Preview;
 using Tsui.ProfilerInsight.UI.Views;
 using UnityEditor;
 using UnityEditor.UIElements;
+using UnityEngine.TestTools;
 using UnityEngine.UIElements;
 
 namespace Tsui.ProfilerInsight.Tests.UI
@@ -33,7 +36,7 @@ namespace Tsui.ProfilerInsight.Tests.UI
             Assert.That(columns.Select(column => column.title),
                 Is.EqualTo(new[] { "Time", "Frame", "Duration ms", "Frames", "Source", "AI" }));
             Assert.That(columns.Where(column => column.sortable).Select(column => column.title),
-                Is.EqualTo(new[] { "Time", "Duration ms" }));
+                Is.EqualTo(new[] { "Time", "Frame", "Duration ms", "Frames", "Source", "AI" }));
             Assert.That(root.Element.Query<MultiColumnTreeView>("hierarchy").ToList().Count, Is.EqualTo(1));
             Assert.That(root.Element.Q<Label>("session-summary").text, Is.EqualTo("6 stutters"));
         }
@@ -127,7 +130,7 @@ namespace Tsui.ProfilerInsight.Tests.UI
             var column = markers.columns.Last();
             Assert.That(column.name, Is.EqualTo("gc"));
             Assert.That(column.title, Is.EqualTo("GC Alloc"));
-            Assert.That(column.sortable, Is.False);
+            Assert.That(column.sortable, Is.True);
 
             var names = markers.itemsSource.Cast<MarkerDelta>().Select(marker => marker.Name).ToList();
             var cell = (Label)column.makeCell();
@@ -685,6 +688,257 @@ namespace Tsui.ProfilerInsight.Tests.UI
             root.CaptureDetail.GoToFrame();
             Assert.That(navigatedFrame, Is.Null);
             Assert.That(goToFrame.enabledSelf, Is.False);
+        }
+
+        [UnityTest]
+        public IEnumerator TableHeadersStaySingleLineWithAndWithoutSorting()
+        {
+            using var root = CreateRoot(new MockInsightDataProvider());
+            var captures = root.Element.Q<MultiColumnListView>("capture-list");
+            var markers = root.CaptureDetail.Element.Q<MultiColumnListView>("top-markers");
+            var hierarchy = root.CaptureDetail.Element.Q<MultiColumnTreeView>("hierarchy");
+            var window = ShowInWindow(root);
+            try
+            {
+                yield return Layout();
+                var views = new BaseVerticalCollectionView[] { captures, markers, hierarchy };
+                foreach (var view in views)
+                    Assert.That(HeaderHeight(view), Is.InRange(18f, 21f), view.name);
+
+                captures.sortColumnDescriptions.Add(new SortColumnDescription("frame", SortDirection.Descending));
+                markers.sortColumnDescriptions.Add(new SortColumnDescription("self", SortDirection.Descending));
+                hierarchy.sortColumnDescriptions.Add(new SortColumnDescription("self-time", SortDirection.Descending));
+                yield return Layout();
+                foreach (var view in views)
+                    Assert.That(HeaderHeight(view), Is.InRange(18f, 21f), view.name);
+            }
+            finally
+            {
+                InsightTestWindow.CloseAndForget(window);
+            }
+        }
+
+        [UnityTest]
+        public IEnumerator HierarchySortsDisplayedRowsAndKeepsExpansion([Values("overview", "total-time", "self-time")] string column)
+        {
+            using var root = CreateRoot(new MockInsightDataProvider());
+            var hierarchy = root.CaptureDetail.Element.Q<MultiColumnTreeView>("hierarchy");
+            var window = ShowInWindow(root);
+            try
+            {
+                yield return Layout();
+                var rootId = hierarchy.GetRootIds().Single();
+                var expanded = AllIds(hierarchy).Where(hierarchy.IsExpanded).ToArray();
+                var before = ColumnTexts(hierarchy, 0);
+                Assert.That(before.Count, Is.GreaterThanOrEqualTo(6));
+
+                hierarchy.sortColumnDescriptions.Add(new SortColumnDescription(column, SortDirection.Ascending));
+                yield return Layout();
+
+                var texts = ColumnTexts(hierarchy, 0);
+                var expected = VisibleNames(hierarchy, hierarchy.GetRootIds(), column).Take(texts.Count).ToList();
+                Assert.That(texts, Is.EqualTo(expected));
+                Assert.That(texts, Is.Not.EqualTo(before));
+                Assert.That(hierarchy.IsExpanded(rootId), Is.True);
+                Assert.That(AllIds(hierarchy).Where(hierarchy.IsExpanded), Is.EquivalentTo(expanded));
+            }
+            finally
+            {
+                InsightTestWindow.CloseAndForget(window);
+            }
+        }
+
+        [UnityTest]
+        public IEnumerator TopMarkersSortByColumnAndKeepTheOrderWhenToggling()
+        {
+            var data = new MockInsightDataProvider();
+            using var root = CreateRoot(data);
+            var detail = root.CaptureDetail;
+            var markers = detail.Element.Q<MultiColumnListView>("top-markers");
+            var window = ShowInWindow(root);
+            try
+            {
+                yield return Layout();
+                var original = markers.itemsSource.Cast<MarkerDelta>().ToList();
+                var all = data.GetAnalysis(data.Records[0]).TopMarkers;
+                var sorts = new (string Column, SortDirection Direction, IEnumerable<MarkerDelta> Expected)[]
+                {
+                    ("self", SortDirection.Descending, all.OrderByDescending(marker => marker.SelfMs)),
+                    ("marker", SortDirection.Ascending,
+                        all.OrderBy(marker => marker.Name, System.StringComparer.OrdinalIgnoreCase)),
+                    ("gc", SortDirection.Descending, all.OrderByDescending(marker => marker.GcAllocBytes))
+                };
+
+                foreach (var (column, direction, expected) in sorts)
+                {
+                    markers.sortColumnDescriptions.Clear();
+                    markers.sortColumnDescriptions.Add(new SortColumnDescription(column, direction));
+                    yield return Layout();
+
+                    var rows = markers.itemsSource.Cast<MarkerDelta>().ToList();
+                    Assert.That(rows, Is.EqualTo(expected.Take(10).ToList()), column);
+                    var texts = ColumnTexts(markers, 0);
+                    Assert.That(texts.Count, Is.GreaterThanOrEqualTo(3));
+                    Assert.That(texts, Is.EqualTo(rows.Select(marker => marker.Name).Take(texts.Count).ToList()), column);
+
+                    detail.ToggleMarkerCount();
+                    Assert.That(markers.itemsSource.Cast<MarkerDelta>(), Is.EqualTo(expected.ToList()), column);
+                    detail.ToggleMarkerCount();
+                }
+
+                markers.sortColumnDescriptions.Clear();
+                yield return Layout();
+                Assert.That(markers.itemsSource.Cast<MarkerDelta>(), Is.EqualTo(original));
+                Assert.That(ColumnTexts(markers, 0), Is.EqualTo(original.Select(marker => marker.Name).Take(ColumnTexts(markers, 0).Count).ToList()));
+            }
+            finally
+            {
+                InsightTestWindow.CloseAndForget(window);
+            }
+        }
+
+        [UnityTest]
+        public IEnumerator TopMarkersKeepTheSortWhenSwitchingRecords()
+        {
+            var data = new MockInsightDataProvider();
+            using var root = CreateRoot(data);
+            var markers = root.CaptureDetail.Element.Q<MultiColumnListView>("top-markers");
+            var window = ShowInWindow(root);
+            try
+            {
+                yield return Layout();
+                markers.sortColumnDescriptions.Add(new SortColumnDescription("calls", SortDirection.Ascending));
+                yield return Layout();
+
+                root.CaptureDetail.Bind(data.Records[1]);
+                yield return Layout();
+                Assert.That(markers.itemsSource.Cast<MarkerDelta>().Select(marker => marker.Calls), Is.Ordered.Ascending);
+            }
+            finally
+            {
+                InsightTestWindow.CloseAndForget(window);
+            }
+        }
+
+        [UnityTest]
+        public IEnumerator CaptureListSortsByEveryColumn()
+        {
+            var data = new MockInsightDataProvider();
+            using var root = CreateRoot(data);
+            var list = root.Element.Q<MultiColumnListView>("capture-list");
+            var window = ShowInWindow(root);
+            try
+            {
+                root.SetSelectedFrame(2500);
+                root.AnalyzeSelectedFrame();
+                data.RequestAnalysis(data.Records[1]);
+                data.CompleteAnalysis();
+                yield return Layout();
+
+                var sorts = new (string Column, SortDirection Direction, int Index, System.Func<CaptureRecord, object> Key)[]
+                {
+                    ("frame", SortDirection.Descending, 1, record => record.PeakFrame),
+                    ("frames", SortDirection.Ascending, 3, record => record.FrameCount),
+                    ("source", SortDirection.Descending, 4, record => record.Source),
+                    ("ai", SortDirection.Descending, 5, record => record.HasAIReport ? "Done" : string.Empty)
+                };
+
+                foreach (var (column, direction, index, key) in sorts)
+                {
+                    list.sortColumnDescriptions.Clear();
+                    list.sortColumnDescriptions.Add(new SortColumnDescription(column, direction));
+                    yield return Layout();
+
+                    var records = data.Records.ToList();
+                    var expected = (direction == SortDirection.Ascending
+                        ? records.OrderBy(key).ThenBy(record => record.Id)
+                        : records.OrderByDescending(key).ThenBy(record => record.Id)).ToList();
+                    Assert.That(list.itemsSource.Cast<CaptureRecord>(), Is.EqualTo(expected), column);
+                    var texts = ColumnTexts(list, index);
+                    Assert.That(texts.Count, Is.GreaterThanOrEqualTo(4));
+                    Assert.That(texts, Is.EqualTo(CellTexts(column, expected).Take(texts.Count).ToList()), column);
+                }
+            }
+            finally
+            {
+                InsightTestWindow.CloseAndForget(window);
+            }
+        }
+
+        private static IEnumerable<string> CellTexts(string column, IEnumerable<CaptureRecord> records)
+        {
+            return records.Select(record => column switch
+            {
+                "frame" => record.PeakFrame.ToString(CultureInfo.InvariantCulture),
+                "frames" => record.FrameCount.ToString(CultureInfo.InvariantCulture),
+                "source" => record.Source == CaptureSource.Manual ? "Manual" : "Auto",
+                _ => record.HasAIReport ? "Done" : string.Empty
+            });
+        }
+
+        private static InsightTestWindow ShowInWindow(InsightRootView root)
+        {
+            var window = UnityEngine.ScriptableObject.CreateInstance<InsightTestWindow>();
+            window.position = new UnityEngine.Rect(100, 100, 1000, 800);
+            window.rootVisualElement.Add(root.Element);
+            window.Show();
+            return window;
+        }
+
+        private static IEnumerator Layout()
+        {
+            for (var i = 0; i < 5; i++)
+                yield return null;
+        }
+
+        private static float HeaderHeight(VisualElement view)
+        {
+            return view.Q(className: "unity-multi-column-header").layout.height;
+        }
+
+        // 读取界面上实际显示的某一列文字，按从上到下的顺序，忽略视口外的复用行。
+        private static List<string> ColumnTexts(VisualElement view, int column)
+        {
+            var bounds = view.worldBound;
+            return view.Query<Label>(className: "insight-cell").ToList()
+                .Where(label => label.resolvedStyle.display != DisplayStyle.None && label.worldBound.height > 0 &&
+                    label.worldBound.yMin >= bounds.yMin && label.worldBound.yMax <= bounds.yMax + 1)
+                .GroupBy(label => UnityEngine.Mathf.Round(label.worldBound.y))
+                .OrderBy(group => group.Key)
+                .Select(group => group.OrderBy(label => label.worldBound.x).ElementAt(column).text)
+                .ToList();
+        }
+
+        private static IEnumerable<int> AllIds(BaseTreeView tree)
+        {
+            var pending = new Stack<int>(tree.GetRootIds().Reverse());
+            while (pending.Count > 0)
+            {
+                var id = pending.Pop();
+                yield return id;
+                foreach (var child in (tree.viewController.GetChildrenIds(id) ?? Enumerable.Empty<int>()).Reverse())
+                    pending.Push(child);
+            }
+        }
+
+        // 按列的比较规则排序后，依展开状态得到应显示的行名称。
+        private static IEnumerable<string> VisibleNames(MultiColumnTreeView tree, IEnumerable<int> ids, string column)
+        {
+            var nodes = ids.Select(id => (Id: id, Node: tree.GetItemDataForId<SampleNode>(id)));
+            var ordered = column switch
+            {
+                "overview" => nodes.OrderBy(item => item.Node.Name, System.StringComparer.OrdinalIgnoreCase),
+                "total-time" => nodes.OrderBy(item => item.Node.TotalMs),
+                _ => nodes.OrderBy(item => item.Node.SelfMs)
+            };
+            foreach (var item in ordered.ThenBy(item => item.Id))
+            {
+                yield return item.Node.Name;
+                if (!tree.IsExpanded(item.Id))
+                    continue;
+                foreach (var name in VisibleNames(tree, (tree.viewController.GetChildrenIds(item.Id) ?? Enumerable.Empty<int>()), column))
+                    yield return name;
+            }
         }
 
         private static InsightRootView CreateRoot(IInsightDataProvider data)

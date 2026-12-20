@@ -11,11 +11,11 @@
         <ui:MultiColumnListView name="capture-list" class="insight-captures-pane" sorting-enabled="true" horizontal-scrolling="true" show-alternating-row-backgrounds="ContentOnly">
             <ui:Columns reorderable="false">
                 <ui:Column name="time" title="Time" width="62px" min-width="50px" stretchable="true" sortable="true" />
-                <ui:Column name="frame" title="Frame" width="60px" min-width="50px" sortable="false" />
-                <ui:Column name="duration" title="Duration ms" width="87px" min-width="80px" sortable="true" />
-                <ui:Column name="frames" title="Frames" width="54px" min-width="48px" sortable="false" />
-                <ui:Column name="source" title="Source" width="64px" min-width="54px" sortable="false" />
-                <ui:Column name="ai" title="AI" width="42px" min-width="38px" sortable="false" />
+                <ui:Column name="frame" title="Frame" width="62px" min-width="50px" sortable="true" />
+                <ui:Column name="duration" title="Duration ms" width="94px" min-width="80px" sortable="true" />
+                <ui:Column name="frames" title="Frames" width="68px" min-width="48px" sortable="true" />
+                <ui:Column name="source" title="Source" width="66px" min-width="54px" sortable="true" />
+                <ui:Column name="ai" title="AI" width="42px" min-width="38px" sortable="true" />
             </ui:Columns>
         </ui:MultiColumnListView>
         <ui:VisualElement name="capture-detail" class="insight-detail-pane">

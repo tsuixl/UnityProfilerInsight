@@ -74,6 +74,7 @@ namespace Tsui.ProfilerInsight.UI.Views
             evidenceTab.RegisterValueChangedCallback(_ => ShowAnalysis(false));
             analysisTab.RegisterValueChangedCallback(_ => ShowAnalysis(true));
             hierarchy.columnSortingChanged += UpdateHierarchyOrder;
+            topMarkers.columnSortingChanged += UpdateMarkerRows;
 
             ConfigureColumns();
             ShowAnalysis(false);
@@ -200,11 +201,41 @@ namespace Tsui.ProfilerInsight.UI.Views
 
         private void UpdateMarkerRows()
         {
-            var markers = frame?.TopMarkers ?? Array.Empty<MarkerDelta>();
+            var markers = SortMarkers(frame?.TopMarkers ?? Array.Empty<MarkerDelta>(), topMarkers.sortedColumns.ToArray());
             var rowCount = showAllMarkers ? markers.Count : Math.Min(markers.Count, DefaultMarkerCount);
             topMarkers.itemsSource = markers.Take(rowCount).ToArray();
+            topMarkers.RefreshItems();
             InsightViewLayout.SetVisible(toggleMarkers, markers.Count > DefaultMarkerCount);
             toggleMarkers.text = showAllMarkers ? "Show Top 10" : $"Show All ({markers.Count})";
+        }
+
+        private static IReadOnlyList<MarkerDelta> SortMarkers(IReadOnlyList<MarkerDelta> markers,
+            IReadOnlyList<SortColumnDescription> sortedColumns)
+        {
+            if (sortedColumns.Count == 0)
+                return markers;
+
+            // OrderBy 是稳定排序，相等时保持原始顺序。
+            return markers.OrderBy(marker => marker, Comparer<MarkerDelta>.Create((left, right) =>
+            {
+                foreach (var sort in sortedColumns)
+                {
+                    var comparison = sort.column.name switch
+                    {
+                        "marker" => string.Compare(left.Name, right.Name, StringComparison.OrdinalIgnoreCase),
+                        "self" => left.SelfMs.CompareTo(right.SelfMs),
+                        "baseline" => left.BaselineSelfMs.CompareTo(right.BaselineSelfMs),
+                        "delta" => left.DeltaMs.CompareTo(right.DeltaMs),
+                        "calls" => left.Calls.CompareTo(right.Calls),
+                        "gc" => left.GcAllocBytes.CompareTo(right.GcAllocBytes),
+                        _ => 0
+                    };
+                    if (comparison != 0)
+                        return sort.direction == SortDirection.Ascending ? comparison : -comparison;
+                }
+
+                return 0;
+            })).ToList();
         }
 
         private void ConfigureColumns()
@@ -250,6 +281,7 @@ namespace Tsui.ProfilerInsight.UI.Views
         {
             var sortedColumns = hierarchy.sortedColumns.ToArray();
             hierarchy.SetRootItems(sortedColumns.Length == 0 ? hierarchyItems : SortTreeItems(hierarchyItems, sortedColumns));
+            hierarchy.RefreshItems();
         }
 
         private static List<TreeViewItemData<SampleNode>> SortTreeItems(IEnumerable<TreeViewItemData<SampleNode>> source,
@@ -263,8 +295,9 @@ namespace Tsui.ProfilerInsight.UI.Views
                 {
                     var comparison = sort.column.name switch
                     {
-                        "total-percent" => left.data.TotalMs.CompareTo(right.data.TotalMs),
-                        "self-percent" => left.data.SelfMs.CompareTo(right.data.SelfMs),
+                        "overview" => string.Compare(left.data.Name, right.data.Name, StringComparison.OrdinalIgnoreCase),
+                        "total-percent" or "total-time" => left.data.TotalMs.CompareTo(right.data.TotalMs),
+                        "self-percent" or "self-time" => left.data.SelfMs.CompareTo(right.data.SelfMs),
                         "calls" => left.data.Calls.CompareTo(right.data.Calls),
                         "gc" => left.data.GcAllocBytes.CompareTo(right.data.GcAllocBytes),
                         _ => 0
