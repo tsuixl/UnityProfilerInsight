@@ -11,9 +11,9 @@ namespace Tsui.ProfilerInsight.AI
     internal readonly struct AIAnalysisOptions
     {
         public AIAnalysisOptions(AIChannel channel, string claudeModel = null, string codexModel = null,
-            int timeoutSeconds = 180, string deepSeekModel = null, string openAICompatibleModel = null,
+            int timeoutSeconds = DefaultTimeoutSeconds, string deepSeekModel = null, string openAICompatibleModel = null,
             AIReportLanguage language = AIReportLanguage.English, string claudeEffort = null, string codexEffort = null,
-            string deepSeekEffort = null, string openAICompatibleEffort = null)
+            string deepSeekEffort = null, string openAICompatibleEffort = null, bool allowSourceAccess = true)
         {
             Channel = channel;
             ClaudeModel = claudeModel;
@@ -25,9 +25,11 @@ namespace Tsui.ProfilerInsight.AI
             DeepSeekEffort = deepSeekEffort;
             OpenAICompatibleEffort = openAICompatibleEffort;
             Language = language;
-            Timeout = TimeSpan.FromSeconds(timeoutSeconds > 0 ? timeoutSeconds : 180);
+            Timeout = TimeSpan.FromSeconds(timeoutSeconds > 0 ? timeoutSeconds : DefaultTimeoutSeconds);
+            AllowSourceAccess = allowSourceAccess;
         }
 
+        public const int DefaultTimeoutSeconds = 300;
         public AIChannel Channel { get; }
         public string ClaudeModel { get; }
         public string CodexModel { get; }
@@ -39,6 +41,7 @@ namespace Tsui.ProfilerInsight.AI
         public string OpenAICompatibleEffort { get; }
         public AIReportLanguage Language { get; }
         public TimeSpan Timeout { get; }
+        public bool AllowSourceAccess { get; }
 
         public string ModelFor(AIChannel channel)
         {
@@ -72,20 +75,23 @@ namespace Tsui.ProfilerInsight.AI
             { AIChannel.ClaudeCli, AIChannel.CodexCli, AIChannel.DeepSeek, AIChannel.OpenAICompatible };
         private readonly Func<IEnumerable<IAIProvider>> createProviders;
         private readonly Func<AIAnalysisOptions> readOptions;
+        private readonly Func<string> projectRoot;
         private readonly ConcurrentQueue<Action> mainThread = new ConcurrentQueue<Action>();
         private CancellationTokenSource cancellation;
         private Task worker;
         private bool disposed;
 
-        public AIAnalysisService(IEnumerable<IAIProvider> providers, AIAnalysisOptions options)
-            : this(() => providers, () => options)
+        public AIAnalysisService(IEnumerable<IAIProvider> providers, AIAnalysisOptions options, Func<string> projectRoot = null)
+            : this(() => providers, () => options, projectRoot)
         {
         }
 
-        public AIAnalysisService(Func<IEnumerable<IAIProvider>> createProviders, Func<AIAnalysisOptions> readOptions)
+        public AIAnalysisService(Func<IEnumerable<IAIProvider>> createProviders, Func<AIAnalysisOptions> readOptions,
+            Func<string> projectRoot = null)
         {
             this.createProviders = createProviders;
             this.readOptions = readOptions;
+            this.projectRoot = projectRoot;
         }
 
         public bool IsRunning => cancellation != null;
@@ -100,6 +106,7 @@ namespace Tsui.ProfilerInsight.AI
                 return false;
 
             var options = readOptions();
+            var root = options.AllowSourceAccess ? projectRoot?.Invoke() : null;
             var providers = createProviders().ToDictionary(provider => provider.Channel);
             var source = new CancellationTokenSource();
             cancellation = source;
@@ -119,9 +126,13 @@ namespace Tsui.ProfilerInsight.AI
                         if (!source.IsCancellationRequested)
                             progress?.Invoke($"Analyzing with {provider.DisplayName}…");
                     });
-                    var prompt = AnalysisPrompt.Build(segmentFrames, frame, options.Language);
-                    var output = provider.Request(prompt, model, effort, options.Timeout, source.Token);
-                    report = AnalysisReportParser.Parse(output);
+                    var access = string.IsNullOrWhiteSpace(root) ? null : new ProjectSourceAccess(root);
+                    var excerpts = access == null ? null : SourceExcerpts.Build(frame, access, source.Token);
+                    var prompt = AnalysisPrompt.Build(segmentFrames, frame, options.Language, access != null, excerpts);
+                    var request = new AIAnalysisRequest(prompt, model, effort, options.Timeout, access);
+                    var output = provider.Request(request, source.Token);
+                    report = AnalysisReportParser.Parse(output, access != null);
+                    report.UsedSource = access != null;
                     report.FrameIndex = frameIndex;
                     report.ProviderName = provider.DisplayName;
                     report.ModelName = string.IsNullOrEmpty(model) ? "CLI default" : model;

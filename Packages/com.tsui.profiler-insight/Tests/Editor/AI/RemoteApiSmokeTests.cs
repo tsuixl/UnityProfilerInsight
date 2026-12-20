@@ -27,7 +27,7 @@ namespace Tsui.ProfilerInsight.Tests.AI
 
             var frame = new FrameAnalysis { FrameIndex = 1, FrameMs = 70, HasBaseline = true, BaselineMs = 16 };
             var prompt = AnalysisPrompt.Build(1, frame);
-            var report = AnalysisReportParser.Parse(provider.Request(prompt, model, null, timeout, CancellationToken.None));
+            var report = AnalysisReportParser.Parse(provider.Request(new AIAnalysisRequest(prompt, model, null, timeout), CancellationToken.None));
             Assert.That(report.Title, Is.Not.Empty);
         }
     }

@@ -5,8 +5,46 @@ using System.Text;
 
 namespace Tsui.ProfilerInsight.Models
 {
+    internal sealed class CodeReference
+    {
+        public CodeReference(string file, int line, string note)
+        {
+            File = file;
+            Line = line;
+            Note = note;
+        }
+
+        public string File { get; }
+        public int Line { get; }
+        public string Note { get; }
+
+        internal static string NormalizeFile(string file)
+        {
+            if (string.IsNullOrWhiteSpace(file))
+                return null;
+            var path = file.Trim().Replace('\\', '/');
+            if (path[0] == '/' || path.IndexOf(':') >= 0)
+                return null;
+            foreach (var character in path)
+                if (char.IsControl(character))
+                    return null;
+
+            var names = new List<string>();
+            foreach (var name in path.Split('/'))
+            {
+                if (name == "..")
+                    return null;
+                if (name.Length != 0 && name != ".")
+                    names.Add(name);
+            }
+            return names.Count == 0 || path.EndsWith("/", StringComparison.Ordinal) ? null : string.Join("/", names);
+        }
+    }
+
     internal sealed class AIAnalysisReport
     {
+        internal const int MaxCodeReferences = 8;
+
         public long FrameIndex { get; set; }
         public string Title { get; set; }
         public string Severity { get; set; }
@@ -18,6 +56,8 @@ namespace Tsui.ProfilerInsight.Models
         public string ProviderName { get; set; }
         public string ModelName { get; set; }
         public DateTime GeneratedAtUtc { get; set; }
+        public bool UsedSource { get; set; }
+        public IReadOnlyList<CodeReference> CodeReferences { get; set; } = Array.Empty<CodeReference>();
 
         public string Summary => $"Severity: {Severity}    Confidence: {Confidence}    Frame {FrameIndex.ToString(CultureInfo.InvariantCulture)}" +
             (string.IsNullOrEmpty(ProviderName) ? string.Empty : $"    {ProviderName} · {ModelName}");
@@ -30,6 +70,13 @@ namespace Tsui.ProfilerInsight.Models
                 return "Severity and confidence must each be low, medium, or high.";
             if (!IsTextList(Evidence) || !IsTextList(Suggestions))
                 return "Evidence and suggestions must each contain 1 to 8 non-empty strings.";
+            if (CodeReferences == null || CodeReferences.Count > MaxCodeReferences)
+                return "Code references must contain at most 8 entries.";
+            foreach (var reference in CodeReferences)
+                if (reference == null || string.IsNullOrWhiteSpace(reference.File) ||
+                    CodeReference.NormalizeFile(reference.File) != reference.File ||
+                    reference.Line < 0 || string.IsNullOrWhiteSpace(reference.Note))
+                    return "Code references require a project-relative file, non-negative line number, and note.";
             return null;
         }
 

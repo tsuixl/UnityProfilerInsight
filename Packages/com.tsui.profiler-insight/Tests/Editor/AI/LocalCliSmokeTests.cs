@@ -24,7 +24,7 @@ namespace Tsui.ProfilerInsight.Tests.AI
 
                 var record = AnalysisTestData.CreateRecord();
                 var prompt = AnalysisPrompt.Build(record.FrameCount, AnalysisTestData.CreateFrame());
-                var output = provider.Request(prompt, null, null, TimeSpan.FromSeconds(180), CancellationToken.None);
+                var output = provider.Request(new AIAnalysisRequest(prompt, null, null, TimeSpan.FromSeconds(180)), CancellationToken.None);
                 var report = AnalysisReportParser.Parse(output);
                 TestContext.WriteLine($"Validated a report from {provider.DisplayName}.");
                 Assert.That(report.Title, Is.Not.Empty);

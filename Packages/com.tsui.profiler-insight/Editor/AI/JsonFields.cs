@@ -30,6 +30,13 @@ namespace Tsui.ProfilerInsight.AI
             });
         }
 
+        public static string ReadString(string value)
+        {
+            if (value == null || value.Length < 2 || value[0] != '"' || value[value.Length - 1] != '"')
+                throw new FormatException();
+            return DecodeEscapes(value.Substring(1, value.Length - 2));
+        }
+
         public static Dictionary<string, string> ReadObject(string json)
         {
             var reader = new Reader(json);

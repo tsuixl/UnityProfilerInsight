@@ -11,7 +11,9 @@ namespace Tsui.ProfilerInsight.Storage
         internal const int MaxFileBytes = 64 * 1024 * 1024;
         private const uint Magic = 0x534E4950; // PINS
         private const byte LegacyVersion = 1;
-        private const byte Version = 2;
+        private const byte MarkerGcVersion = 2;
+        private const byte SourceReportVersion = 3;
+        private const byte Version = SourceReportVersion;
         private const byte SessionType = 1;
         private const byte SnapshotType = 2;
         private const byte ReportType = 3;
@@ -173,7 +175,7 @@ namespace Tsui.ProfilerInsight.Storage
             for (var index = 0; index < names.Length; index++)
                 names[index] = ReadString(reader, MaxMarkerNameBytes);
 
-            var hasMarkerGc = version == Version;
+            var hasMarkerGc = version >= MarkerGcVersion;
             var markers = new MarkerDelta[ReadCount(reader, MaxNodes, hasMarkerGc ? MarkerBytes : LegacyMarkerBytes)];
             for (var index = 0; index < markers.Length; index++)
             {
@@ -211,12 +213,20 @@ namespace Tsui.ProfilerInsight.Storage
                 WriteString(writer, report.Inference);
                 WriteReportList(writer, report.Suggestions);
                 WriteString(writer, report.Verification);
+                writer.Write(report.UsedSource);
+                writer.Write(report.CodeReferences.Count);
+                foreach (var reference in report.CodeReferences)
+                {
+                    WriteString(writer, reference.File);
+                    writer.Write(reference.Line);
+                    WriteString(writer, reference.Note);
+                }
             });
         }
 
         public static AIAnalysisReport ReadReport(BinaryReader reader)
         {
-            ReadHeader(reader, ReportType);
+            var version = ReadHeader(reader, ReportType);
             var report = new AIAnalysisReport
             {
                 FrameIndex = reader.ReadInt64(),
@@ -231,6 +241,15 @@ namespace Tsui.ProfilerInsight.Storage
                 Suggestions = ReadReportList(reader),
                 Verification = ReadString(reader, MaxMarkerNameBytes)
             };
+            if (version >= SourceReportVersion)
+            {
+                report.UsedSource = ReadBoolean(reader);
+                var references = new CodeReference[ReadCount(reader, AIAnalysisReport.MaxCodeReferences, 3 * sizeof(int))];
+                for (var index = 0; index < references.Length; index++)
+                    references[index] = new CodeReference(ReadString(reader, MaxMarkerNameBytes), reader.ReadInt32(),
+                        ReadString(reader, MaxMarkerNameBytes));
+                report.CodeReferences = Array.AsReadOnly(references);
+            }
             ValidateReport(report);
             return report;
         }
@@ -278,7 +297,7 @@ namespace Tsui.ProfilerInsight.Storage
             if (reader.ReadUInt32() != Magic || reader.ReadByte() != expectedType)
                 throw new InvalidDataException("Invalid file signature or type.");
             var version = reader.ReadByte();
-            if (version != LegacyVersion && version != Version)
+            if (version < LegacyVersion || version > Version)
                 throw new InvalidDataException("Unsupported file format version.");
             return version;
         }

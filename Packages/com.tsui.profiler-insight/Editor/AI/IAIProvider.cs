@@ -32,12 +32,32 @@ namespace Tsui.ProfilerInsight.AI
         public string Message { get; }
     }
 
+    internal sealed class AIAnalysisRequest
+    {
+        public AIAnalysisRequest(string prompt, string model, string effort, TimeSpan timeout,
+            ProjectSourceAccess source = null)
+        {
+            Prompt = prompt;
+            Model = model;
+            Effort = effort;
+            Timeout = timeout;
+            Source = source;
+        }
+
+        public string Prompt { get; }
+        public string Model { get; }
+        public string Effort { get; }
+        public TimeSpan Timeout { get; }
+        public ProjectSourceAccess Source { get; }
+        public string Schema => AnalysisReportParser.GetSchema(Source != null);
+    }
+
     internal interface IAIProvider
     {
         AIChannel Channel { get; }
         string DisplayName { get; }
         AIProviderStatus GetStatus(CancellationToken cancellation);
-        string Request(string prompt, string model, string effort, TimeSpan timeout, CancellationToken cancellation);
+        string Request(AIAnalysisRequest request, CancellationToken cancellation);
     }
 
     internal interface ICliExecutableSource

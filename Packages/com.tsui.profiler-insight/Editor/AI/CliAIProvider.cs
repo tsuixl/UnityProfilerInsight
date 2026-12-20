@@ -53,12 +53,12 @@ namespace Tsui.ProfilerInsight.AI
             });
         }
 
-        public string Request(string prompt, string model, string effort, TimeSpan timeout, CancellationToken cancellation)
+        public string Request(AIAnalysisRequest request, CancellationToken cancellation)
         {
             cancellation.ThrowIfCancellationRequested();
-            effort = ValidateEffort(effort);
+            var effort = ValidateEffort(request.Effort);
             return WithExecutable("analyzing the frame", cancellation, (executable, directory) =>
-                RequestInDirectory(executable, prompt, model, effort, directory, timeout, cancellation));
+                RequestInDirectory(executable, request, effort, directory, cancellation));
         }
 
         protected T WithExecutable<T>(string operation, CancellationToken cancellation, Func<string, string, T> act)
@@ -73,8 +73,8 @@ namespace Tsui.ProfilerInsight.AI
 
         protected abstract bool ReadLoginStatus(CliProcessResult result);
 
-        protected abstract string RequestInDirectory(string executable, string prompt, string model, string effort,
-            string directory, TimeSpan timeout, CancellationToken cancellation);
+        protected abstract string RequestInDirectory(string executable, AIAnalysisRequest request, string effort,
+            string directory, CancellationToken cancellation);
 
         protected CliProcessResult Run(string executable, IReadOnlyList<string> arguments, string prompt,
             string directory, TimeSpan timeout, CancellationToken cancellation,

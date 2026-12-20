@@ -50,14 +50,14 @@ namespace Tsui.ProfilerInsight.AI
             throw new AIProviderException("Claude Code CLI returned an unreadable sign-in status. Run claude auth status in a terminal.");
         }
 
-        protected override string RequestInDirectory(string executable, string prompt, string model, string effort,
-            string directory, TimeSpan timeout, CancellationToken cancellation)
+        protected override string RequestInDirectory(string executable, AIAnalysisRequest request, string effort,
+            string directory, CancellationToken cancellation)
         {
             File.WriteAllText(Path.Combine(directory, SettingsFile), "{\"disableAllHooks\":true}", CliProcessRunner.Utf8);
             var arguments = new List<string> { "-p", "--output-format", "json" };
             if (!CliExecutableLocator.IsBatchScript(executable))
-                arguments.AddRange(new[] { "--json-schema", AnalysisReportParser.Schema });
-            AddModel(arguments, model);
+                arguments.AddRange(new[] { "--json-schema", request.Schema });
+            AddModel(arguments, request.Model);
             if (effort != null)
                 arguments.AddRange(new[] { "--effort", effort });
             arguments.AddRange(new[]
@@ -66,7 +66,7 @@ namespace Tsui.ProfilerInsight.AI
                 "--permission-mode", "dontAsk", "--setting-sources", "", "--settings", SettingsFile
             });
 
-            var result = Run(executable, arguments, prompt, directory, timeout, cancellation);
+            var result = Run(executable, arguments, request.Prompt, directory, request.Timeout, cancellation);
             string structured = null;
             string reportText = null;
             var output = result.Stdout.Trim();

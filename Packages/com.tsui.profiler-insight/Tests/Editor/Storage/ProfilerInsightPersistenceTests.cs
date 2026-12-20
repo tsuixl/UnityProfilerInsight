@@ -38,7 +38,7 @@ namespace Tsui.ProfilerInsight.Tests.Storage
             var source = new TestProfilerDataSource();
             source.AddFrame(4, 70, 1250);
             var output = AnalysisTestData.ValidReport;
-            var fake = new TestAIProvider { Analyze = (_, _, _, _, _) => output };
+            var fake = new TestAIProvider { Analyze = (_, _) => output };
             string sessionId;
             using (var storage = new InsightStorage(root, warnings.Add))
             using (var original = new ProfilerInsightDataProvider(source, storage: storage, ai: CreateAI(fake)))

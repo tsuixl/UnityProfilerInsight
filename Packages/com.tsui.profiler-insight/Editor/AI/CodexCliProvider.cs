@@ -70,10 +70,10 @@ namespace Tsui.ProfilerInsight.AI
             throw new AIProviderException("Codex CLI returned an unreadable sign-in status. Run codex login status in a terminal.");
         }
 
-        protected override string RequestInDirectory(string executable, string prompt, string model, string effort,
-            string directory, TimeSpan timeout, CancellationToken cancellation)
+        protected override string RequestInDirectory(string executable, AIAnalysisRequest request, string effort,
+            string directory, CancellationToken cancellation)
         {
-            File.WriteAllText(Path.Combine(directory, SchemaFile), AnalysisReportParser.Schema, CliProcessRunner.Utf8);
+            File.WriteAllText(Path.Combine(directory, SchemaFile), request.Schema, CliProcessRunner.Utf8);
             var arguments = new List<string>
             {
                 "exec", "--ephemeral", "--skip-git-repo-check", "-s", "read-only",
@@ -83,10 +83,10 @@ namespace Tsui.ProfilerInsight.AI
             };
             if (effort != null)
                 arguments.AddRange(new[] { "-c", "model_reasoning_effort=" + effort });
-            AddModel(arguments, model);
+            AddModel(arguments, request.Model);
             arguments.AddRange(new[] { "--output-schema", SchemaFile, "--output-last-message", ReportFile, "-" });
 
-            var result = Run(executable, arguments, prompt, directory, timeout, cancellation);
+            var result = Run(executable, arguments, request.Prompt, directory, request.Timeout, cancellation);
             EnsureSuccess(result);
 
             var report = new FileInfo(Path.Combine(directory, ReportFile));

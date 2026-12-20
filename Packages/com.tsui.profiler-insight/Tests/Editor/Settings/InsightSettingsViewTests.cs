@@ -734,7 +734,7 @@ namespace Tsui.ProfilerInsight.Tests.Settings
                 return catalog;
             }
 
-            public string Request(string prompt, string model, string effort, TimeSpan timeout, CancellationToken cancellation) =>
+            public string Request(AIAnalysisRequest request, CancellationToken cancellation) =>
                 throw new AssertionException("Unexpected analysis request.");
         }
     }

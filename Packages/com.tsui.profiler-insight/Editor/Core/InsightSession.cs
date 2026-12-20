@@ -50,7 +50,8 @@ namespace Tsui.ProfilerInsight.Core
                     var values = settings.Values;
                     var storage = CreateStorage(values.DataDirectory);
                     var factory = new AIProviderFactory(new ApiKeys(new EditorPrefsApiKeyStore()));
-                    var ai = new AIAnalysisService(() => factory.CreateProviders(values), values.GetAIAnalysisOptions);
+                    var ai = new AIAnalysisService(() => factory.CreateProviders(values), values.GetAIAnalysisOptions,
+                        () => Path.GetDirectoryName(Application.dataPath));
                     current = new InsightSession(new UnityProfilerDataSource(), values.GetDetectionSettings(),
                         values.maxRecords, !suppressCurrentForTests && values.monitoringEnabled, storage,
                         values.maxSessions, SessionState.GetString(SessionStateKey, string.Empty), ai) { settings = settings };

@@ -54,23 +54,23 @@ namespace Tsui.ProfilerInsight.AI
                 : new AIProviderStatus(AIAvailability.NotConfigured, $"{DisplayName}: {problem}");
         }
 
-        public string Request(string prompt, string model, string effort, TimeSpan timeout, CancellationToken cancellation)
+        public string Request(AIAnalysisRequest request, CancellationToken cancellation)
         {
-            model = (model ?? this.model)?.Trim();
+            var model = (request.Model ?? this.model)?.Trim();
             RequireConfiguration(model, true, cancellation);
-            effort = CliAIProvider.ValidateEffort(effort);
+            var effort = CliAIProvider.ValidateEffort(request.Effort);
             var elapsed = Stopwatch.StartNew();
             var messages = new[]
             {
                 new Message { role = "system", content = "Respond only with a JSON object matching the requested schema." },
-                new Message { role = "user", content = prompt }
+                new Message { role = "user", content = request.Prompt }
             };
             var body = SerializeCompletion(new JsonCompletionRequest { model = model, messages = messages }, effort);
-            var result = Send("/chat/completions", "POST", body, timeout - elapsed.Elapsed, cancellation);
+            var result = Send("/chat/completions", "POST", body, request.Timeout - elapsed.Elapsed, cancellation);
             if (ReadBadRequest(result)?.IndexOf("response_format", StringComparison.OrdinalIgnoreCase) >= 0)
             {
                 body = SerializeCompletion(new CompletionRequest { model = model, messages = messages }, effort);
-                result = Send("/chat/completions", "POST", body, timeout - elapsed.Elapsed, cancellation);
+                result = Send("/chat/completions", "POST", body, request.Timeout - elapsed.Elapsed, cancellation);
                 ReadBadRequest(result);
             }
             EnsureSuccess(result);

@@ -21,14 +21,14 @@ namespace Tsui.ProfilerInsight.Tests.AI
         public string DisplayName => Channel.ToString();
         public Func<CancellationToken, AIProviderStatus> Status { get; set; } =
             _ => new AIProviderStatus(AIAvailability.Available, "Ready");
-        public Func<string, string, string, TimeSpan, CancellationToken, string> Analyze { get; set; } =
-            (_, _, _, _, _) => AnalysisTestData.ValidReport;
+        public Func<AIAnalysisRequest, CancellationToken, string> Analyze { get; set; } =
+            (_, _) => AnalysisTestData.ValidReport;
 
         public AIProviderStatus GetStatus(CancellationToken cancellation) => Status(cancellation);
 
-        public string Request(string prompt, string model, string effort, TimeSpan timeout, CancellationToken cancellation)
+        public string Request(AIAnalysisRequest request, CancellationToken cancellation)
         {
-            return Analyze(prompt, model, effort, timeout, cancellation);
+            return Analyze(request, cancellation);
         }
     }
 
@@ -46,9 +46,9 @@ namespace Tsui.ProfilerInsight.Tests.AI
                     calls.Add("Claude status");
                     return new AIProviderStatus(claudeAvailable ? AIAvailability.Available : AIAvailability.NotSignedIn, "Sign in");
                 },
-                Analyze = (_, model, _, timeout, _) =>
+                Analyze = (request, _) =>
                 {
-                    calls.Add($"Claude {model} {timeout.TotalSeconds:0}");
+                    calls.Add($"Claude {request.Model} {request.Timeout.TotalSeconds:0}");
                     return AnalysisTestData.ValidReport;
                 }
             };
@@ -59,9 +59,9 @@ namespace Tsui.ProfilerInsight.Tests.AI
                     calls.Add("Codex status");
                     return new AIProviderStatus(AIAvailability.Available, "Ready");
                 },
-                Analyze = (_, model, _, timeout, _) =>
+                Analyze = (request, _) =>
                 {
-                    calls.Add($"Codex {model} {timeout.TotalSeconds:0}");
+                    calls.Add($"Codex {request.Model} {request.Timeout.TotalSeconds:0}");
                     return AnalysisTestData.ValidReport;
                 }
             };
@@ -103,9 +103,9 @@ namespace Tsui.ProfilerInsight.Tests.AI
             string receivedEffort = null;
             var provider = new TestAIProvider(channel)
             {
-                Analyze = (_, _, effort, _, _) =>
+                Analyze = (request, _) =>
                 {
-                    receivedEffort = effort;
+                    receivedEffort = request.Effort;
                     return AnalysisTestData.ValidReport;
                 }
             };
@@ -249,7 +249,7 @@ namespace Tsui.ProfilerInsight.Tests.AI
             var progressThread = 0;
             var fake = new TestAIProvider
             {
-                Analyze = (_, _, _, _, _) =>
+                Analyze = (_, _) =>
                 {
                     workerThread = Thread.CurrentThread.ManagedThreadId;
                     workerEntered.Set();
@@ -280,7 +280,7 @@ namespace Tsui.ProfilerInsight.Tests.AI
             using var workerCanceled = new ManualResetEventSlim();
             var fake = new TestAIProvider
             {
-                Analyze = (_, _, _, _, token) =>
+                Analyze = (_, token) =>
                 {
                     workerEntered.Set();
                     if (token.WaitHandle.WaitOne(TimeSpan.FromSeconds(5)))

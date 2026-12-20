@@ -49,7 +49,7 @@ namespace Tsui.ProfilerInsight.Tests.AI
             var http = new FakeHttpTransport { Respond = () => new HttpResult(200, FakeHttpTransport.Completion(AnalysisTestData.ValidReport)) };
             var provider = Create(http, baseUrl);
 
-            var report = provider.Request(prompt, model, null, Timeout, CancellationToken.None);
+            var report = provider.Request(new AIAnalysisRequest(prompt, model, null, Timeout), CancellationToken.None);
 
             Assert.That(report, Is.EqualTo(AnalysisTestData.ValidReport));
             var request = http.Requests[0];
@@ -79,7 +79,7 @@ namespace Tsui.ProfilerInsight.Tests.AI
             var provider = new OpenAICompatibleProvider(AIChannel.DeepSeek, http, null, "", new ResolvedApiKey(FakeKey));
 
             Assert.That(provider.GetStatus(CancellationToken.None).Availability, Is.EqualTo(AIAvailability.Available));
-            provider.Request("JSON please", null, null, Timeout, CancellationToken.None);
+            provider.Request(new AIAnalysisRequest("JSON please", null, null, Timeout), CancellationToken.None);
 
             Assert.That(http.Requests[0].Url, Is.EqualTo("https://api.deepseek.com/chat/completions"));
             Assert.That(JsonUtility.FromJson<RequestFields>(http.Requests[0].Body).model, Is.EqualTo("deepseek-flash"));
@@ -95,7 +95,7 @@ namespace Tsui.ProfilerInsight.Tests.AI
             });
             var http = new FakeHttpTransport { Respond = results.Dequeue };
 
-            Assert.That(Create(http).Request("JSON please", null, "low", Timeout, CancellationToken.None),
+            Assert.That(Create(http).Request(new AIAnalysisRequest("JSON please", null, "low", Timeout), CancellationToken.None),
                 Is.EqualTo(AnalysisTestData.ValidReport));
             Assert.That(http.Requests, Has.Count.EqualTo(2));
             var initial = JsonFields.ReadObject(http.Requests[0].Body);
@@ -114,7 +114,7 @@ namespace Tsui.ProfilerInsight.Tests.AI
             var provider = Create(http);
 
             var error = Assert.Throws<AIProviderException>(() =>
-                provider.Request("JSON please", null, "low", Timeout, CancellationToken.None));
+                provider.Request(new AIAnalysisRequest("JSON please", null, "low", Timeout), CancellationToken.None));
 
             Assert.That(error.Message, Is.EqualTo(
                 "OpenAI Compatible API rejected the reasoning effort. Set Reasoning Effort to Default for this model."));
@@ -130,7 +130,7 @@ namespace Tsui.ProfilerInsight.Tests.AI
             var provider = Create(http);
 
             var error = Assert.Throws<AIProviderException>(() =>
-                provider.Request("JSON please", null, effort, Timeout, CancellationToken.None));
+                provider.Request(new AIAnalysisRequest("JSON please", null, effort, Timeout), CancellationToken.None));
 
             Assert.That(error.Message, Is.EqualTo("The configured reasoning effort is invalid."));
             Assert.That(http.Requests, Is.Empty);
@@ -188,7 +188,7 @@ namespace Tsui.ProfilerInsight.Tests.AI
                 }
             };
             var error = Assert.Throws<OperationCanceledException>(() =>
-                Create(http).Request("JSON please", null, null, Timeout, cancellation.Token));
+                Create(http).Request(new AIAnalysisRequest("JSON please", null, null, Timeout), cancellation.Token));
             Assert.That(error.Message, Does.Contain("cancelled").And.Not.Contain(FakeKey));
             Assert.That(error.CancellationToken, Is.EqualTo(cancellation.Token));
         }
@@ -288,7 +288,7 @@ namespace Tsui.ProfilerInsight.Tests.AI
 
         private static void AssertSafeError(OpenAICompatibleProvider provider, string expected)
         {
-            var error = Assert.Throws<AIProviderException>(() => provider.Request("JSON please", null, null, Timeout, CancellationToken.None));
+            var error = Assert.Throws<AIProviderException>(() => provider.Request(new AIAnalysisRequest("JSON please", null, null, Timeout), CancellationToken.None));
             Assert.That(error.Message, Does.Contain(expected).And.Not.Contain(FakeKey));
             Assert.That(error.InnerException, Is.Null);
         }

@@ -44,6 +44,8 @@ namespace Tsui.ProfilerInsight.Tests.Storage
             report.ProviderName = "Claude Code CLI";
             report.ModelName = "Example model";
             report.GeneratedAtUtc = new DateTime(2026, 12, 20, 12, 0, 0, DateTimeKind.Utc);
+            report.UsedSource = true;
+            report.CodeReferences = new[] { new CodeReference("Assets/Foo.cs", 12, "Avoid allocating in Update.") };
             using (var writer = new InsightStorage(root, warnings.Add))
                 Assert.That(writer.WriteReport(record, report), Is.True);
 
@@ -53,10 +55,57 @@ namespace Tsui.ProfilerInsight.Tests.Storage
             Assert.That(restored.ToMarkdown(), Is.EqualTo(report.ToMarkdown()));
             Assert.That(restored.GeneratedAtUtc, Is.EqualTo(report.GeneratedAtUtc));
             Assert.That(restored.GeneratedAtUtc.Kind, Is.EqualTo(DateTimeKind.Utc));
+            Assert.That(restored.UsedSource, Is.True);
+            var reference = restored.CodeReferences.Single();
+            Assert.That(reference.File, Is.EqualTo("Assets/Foo.cs"));
+            Assert.That(reference.Line, Is.EqualTo(12));
+            Assert.That(reference.Note, Is.EqualTo("Avoid allocating in Update."));
+            Assert.That(InsightBinaryFormat.WriteReport(report)[5], Is.EqualTo(3));
             reader.DeleteReport(record);
             reader.Flush();
             Assert.That(reader.ReadReport(record), Is.Null);
             Assert.That(warnings, Is.Empty);
+        }
+
+        [TestCase(1)]
+        [TestCase(2)]
+        public void LegacyReportsReadWithNoSourceContext(int version)
+        {
+            using var stream = new MemoryStream();
+            using var writer = new BinaryWriter(stream);
+            writer.Write(0x534E4950u);
+            writer.Write((byte)3);
+            writer.Write((byte)version);
+            writer.Write(42L);
+            writer.Write(new DateTime(2026, 12, 20, 12, 0, 0, DateTimeKind.Utc).Ticks);
+            WriteText("Provider");
+            WriteText("Model");
+            WriteText("Spike");
+            WriteText("medium");
+            WriteText("high");
+            writer.Write(1);
+            WriteText("Evidence");
+            WriteText("Inference");
+            writer.Write(1);
+            WriteText("Suggestion");
+            WriteText("Verification");
+            writer.Flush();
+            stream.Position = 0;
+            using var reader = new BinaryReader(stream);
+
+            var report = InsightBinaryFormat.ReadReport(reader);
+            Assert.That(report.Title, Is.EqualTo("Spike"));
+            Assert.That(report.FrameIndex, Is.EqualTo(42));
+            Assert.That(report.UsedSource, Is.False);
+            Assert.That(report.CodeReferences, Is.Empty);
+            Assert.That(stream.Position, Is.EqualTo(stream.Length));
+
+            void WriteText(string value)
+            {
+                var bytes = Encoding.UTF8.GetBytes(value);
+                writer.Write(bytes.Length);
+                writer.Write(bytes);
+            }
         }
 
         [TestCase(false)]
@@ -89,7 +138,7 @@ namespace Tsui.ProfilerInsight.Tests.Storage
                 writer.WriteSession(session);
             }
 
-            Assert.That(File.ReadAllBytes(Path.Combine(sessionDirectory, "7.pinsight"))[5], Is.EqualTo(2));
+            Assert.That(File.ReadAllBytes(Path.Combine(sessionDirectory, "7.pinsight"))[5], Is.EqualTo(3));
             using var reader = new InsightStorage(root, warnings.Add);
             var restoredSession = reader.ReadSession(SessionId);
             Assert.That(restoredSession, Is.Not.Null);
@@ -142,15 +191,16 @@ namespace Tsui.ProfilerInsight.Tests.Storage
             Assert.That(warnings, Is.Empty);
         }
 
-        [Test]
-        public void VersionOneSnapshotReadsMarkersWithZeroGcAllocation()
+        [TestCase(1, 0L)]
+        [TestCase(2, 1024L)]
+        public void LegacySnapshotsReadMarkerGcAccordingToVersion(int version, long markerGc)
         {
             const string name = "Legacy marker";
             using var stream = new MemoryStream();
             using var writer = new BinaryWriter(stream);
             writer.Write(0x534E4950u);
             writer.Write((byte)2); // 快照类型
-            writer.Write((byte)1); // 格式版本
+            writer.Write((byte)version); // 格式版本
             writer.Write(3L); // 帧号
             writer.Write(64.25); // 帧耗时
             writer.Write(9.25); // EditorLoop 耗时
@@ -167,6 +217,8 @@ namespace Tsui.ProfilerInsight.Tests.Storage
             writer.Write(12.5); // Self 耗时
             writer.Write(2.25); // 基线 Self 耗时
             writer.Write(4); // Calls
+            if (version >= 2)
+                writer.Write(markerGc);
             writer.Write(0); // 调用树根节点数量
             writer.Flush();
             stream.Position = 0;
@@ -181,7 +233,7 @@ namespace Tsui.ProfilerInsight.Tests.Storage
             Assert.That(marker.SelfMs, Is.EqualTo(12.5));
             Assert.That(marker.BaselineSelfMs, Is.EqualTo(2.25));
             Assert.That(marker.Calls, Is.EqualTo(4));
-            Assert.That(marker.GcAllocBytes, Is.Zero);
+            Assert.That(marker.GcAllocBytes, Is.EqualTo(markerGc));
         }
 
         [Test]

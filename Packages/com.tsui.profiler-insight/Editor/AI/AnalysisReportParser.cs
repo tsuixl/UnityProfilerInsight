@@ -1,5 +1,6 @@
 using System;
 using System.Collections.Generic;
+using System.Globalization;
 using System.Linq;
 using Tsui.ProfilerInsight.Models;
 using UnityEngine;
@@ -10,20 +11,27 @@ namespace Tsui.ProfilerInsight.AI
     {
         internal const int MaxLength = 65536;
         private const string CodeFence = "```";
-        internal const string Schema = "{\"type\":\"object\",\"additionalProperties\":false," +
-            "\"required\":[\"title\",\"severity\",\"confidence\",\"evidence\",\"inference\",\"suggestions\",\"verification\"]," +
-            "\"properties\":{\"title\":{\"type\":\"string\"}," +
+        private const string SchemaStart = "{\"type\":\"object\",\"additionalProperties\":false," +
+            "\"required\":[\"title\",\"severity\",\"confidence\",\"evidence\",\"inference\",\"suggestions\",\"verification\"";
+        private const string ReportProperties = "],\"properties\":{\"title\":{\"type\":\"string\"}," +
             "\"severity\":{\"type\":\"string\",\"enum\":[\"low\",\"medium\",\"high\"]}," +
             "\"confidence\":{\"type\":\"string\",\"enum\":[\"low\",\"medium\",\"high\"]}," +
             "\"evidence\":{\"type\":\"array\",\"minItems\":1,\"maxItems\":8,\"items\":{\"type\":\"string\"}}," +
             "\"inference\":{\"type\":\"string\"}," +
             "\"suggestions\":{\"type\":\"array\",\"minItems\":1,\"maxItems\":8,\"items\":{\"type\":\"string\"}}," +
-            "\"verification\":{\"type\":\"string\"}}}";
+            "\"verification\":{\"type\":\"string\"}";
+        internal const string Schema = SchemaStart + ReportProperties + "}}";
+        internal const string SourceSchema = SchemaStart + ",\"codeReferences\"" + ReportProperties +
+            ",\"codeReferences\":{\"type\":\"array\",\"minItems\":0,\"maxItems\":8,\"items\":{" +
+            "\"type\":\"object\",\"additionalProperties\":false,\"required\":[\"file\",\"line\",\"note\"]," +
+            "\"properties\":{\"file\":{\"type\":\"string\"},\"line\":{\"type\":\"integer\"},\"note\":{\"type\":\"string\"}}}}}}";
 
         private static readonly string[] TextFields = { "title", "severity", "confidence", "inference", "verification" };
         private static readonly string[] ListFields = { "evidence", "suggestions" };
 
-        public static AIAnalysisReport Parse(string text)
+        public static string GetSchema(bool sourceAllowed) => sourceAllowed ? SourceSchema : Schema;
+
+        public static AIAnalysisReport Parse(string text, bool allowCodeReferences = true)
         {
             if (string.IsNullOrWhiteSpace(text))
                 throw Invalid("The response was empty.");
@@ -64,7 +72,8 @@ namespace Tsui.ProfilerInsight.AI
                     throw Invalid($"'{name}' must contain 1 to 8 strings.");
             }
 
-            if (fields.Count != TextFields.Length + ListFields.Length)
+            var hasReferences = allowCodeReferences && fields.TryGetValue("codeReferences", out _);
+            if (fields.Count != TextFields.Length + ListFields.Length + (hasReferences ? 1 : 0))
                 throw Invalid("The response contained unexpected fields.");
 
             ReportFields decoded;
@@ -85,12 +94,46 @@ namespace Tsui.ProfilerInsight.AI
                 Evidence = decoded?.evidence,
                 Inference = decoded?.inference,
                 Suggestions = decoded?.suggestions,
-                Verification = decoded?.verification
+                Verification = decoded?.verification,
+                CodeReferences = hasReferences ? ReadCodeReferences(fields["codeReferences"]) : Array.Empty<CodeReference>()
             };
             var error = report.ValidationError();
             if (error != null)
                 throw Invalid(error);
             return report;
+        }
+
+        private static IReadOnlyList<CodeReference> ReadCodeReferences(string json)
+        {
+            if (json[0] != '[')
+                throw Invalid("'codeReferences' must be an array.");
+
+            var references = new List<CodeReference>();
+            foreach (var entry in JsonFields.ReadArray(json))
+            {
+                if (entry[0] != '{')
+                    continue;
+                try
+                {
+                    var fields = JsonFields.ReadObject(entry);
+                    if (fields.Count != 3 || !fields.TryGetValue("file", out var rawFile) ||
+                        !fields.TryGetValue("line", out var rawLine) || !fields.TryGetValue("note", out var rawNote) ||
+                        !int.TryParse(rawLine, NumberStyles.AllowLeadingSign, CultureInfo.InvariantCulture, out var line))
+                        continue;
+                    var file = CodeReference.NormalizeFile(JsonFields.ReadString(rawFile));
+                    var note = JsonFields.ReadString(rawNote).Trim();
+                    if (file == null || note.Length == 0)
+                        continue;
+                    references.Add(new CodeReference(file, Math.Max(0, line), note));
+                    if (references.Count == AIAnalysisReport.MaxCodeReferences)
+                        break;
+                }
+                catch (FormatException)
+                {
+                    // 略过无效定位，保留报告中的其他有效内容。
+                }
+            }
+            return references.AsReadOnly();
         }
 
         private static AIProviderException Invalid(string reason)

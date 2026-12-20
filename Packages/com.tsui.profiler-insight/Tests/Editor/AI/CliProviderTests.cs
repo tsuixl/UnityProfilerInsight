@@ -162,7 +162,7 @@ namespace Tsui.ProfilerInsight.Tests.AI
             });
             var provider = new ClaudeCliProvider(Locator(), runner, executable);
 
-            Assert.That(provider.Request("profile prompt", model, effort, TimeSpan.FromSeconds(180), CancellationToken.None),
+            Assert.That(provider.Request(new AIAnalysisRequest("profile prompt", model, effort, TimeSpan.FromSeconds(180)), CancellationToken.None),
                 Is.EqualTo(AnalysisTestData.ValidReport));
             Assert.That(Directory.Exists(workingDirectory), Is.False);
         }
@@ -199,7 +199,7 @@ namespace Tsui.ProfilerInsight.Tests.AI
             });
             var provider = new CodexCliProvider(Locator(), runner, executable);
 
-            Assert.That(provider.Request("profile prompt", model, effort, TimeSpan.FromSeconds(180), CancellationToken.None),
+            Assert.That(provider.Request(new AIAnalysisRequest("profile prompt", model, effort, TimeSpan.FromSeconds(180)), CancellationToken.None),
                 Is.EqualTo(AnalysisTestData.ValidReport));
             Assert.That(Directory.Exists(workingDirectory), Is.False);
         }
@@ -217,7 +217,7 @@ namespace Tsui.ProfilerInsight.Tests.AI
             var provider = Create(channel, runner, MakeFile(channel.ToString()));
 
             var error = Assert.Throws<AIProviderException>(() =>
-                provider.Request("p", null, effort, TimeSpan.FromSeconds(1), CancellationToken.None));
+                provider.Request(new AIAnalysisRequest("p", null, effort, TimeSpan.FromSeconds(1)), CancellationToken.None));
             Assert.That(error.Message, Is.EqualTo("The configured reasoning effort is invalid."));
         }
 
@@ -320,11 +320,11 @@ namespace Tsui.ProfilerInsight.Tests.AI
             var timeout = TimeSpan.FromSeconds(2);
             var runner = new FakeCliRunner(_ => new CliProcessResult(7, stderr: "private CLI diagnostic"));
             var provider = Create(channel, runner, binary);
-            Assert.That(Assert.Throws<AIProviderException>(() => provider.Request("p", null, null, timeout, CancellationToken.None)).Message,
+            Assert.That(Assert.Throws<AIProviderException>(() => provider.Request(new AIAnalysisRequest("p", null, null, timeout), CancellationToken.None)).Message,
                 Does.Contain("exited with code 7").And.Not.Contain("private CLI diagnostic"));
 
             provider = Create(channel, new FakeCliRunner(_ => throw new TimeoutException()), binary);
-            Assert.That(Assert.Throws<AIProviderException>(() => provider.Request("p", null, null, timeout, CancellationToken.None)).Message,
+            Assert.That(Assert.Throws<AIProviderException>(() => provider.Request(new AIAnalysisRequest("p", null, null, timeout), CancellationToken.None)).Message,
                 Does.Contain("timed out"));
 
             using var cancellation = new CancellationTokenSource();
@@ -335,7 +335,7 @@ namespace Tsui.ProfilerInsight.Tests.AI
                 call.Cancellation.ThrowIfCancellationRequested();
                 return null;
             }), binary);
-            Assert.Throws<OperationCanceledException>(() => provider.Request("p", null, null, timeout, cancellation.Token));
+            Assert.Throws<OperationCanceledException>(() => provider.Request(new AIAnalysisRequest("p", null, null, timeout), cancellation.Token));
         }
 
         [TestCase("{\"is_error\":true,\"result\":\"private error\"}", "reported an analysis error")]
@@ -345,7 +345,7 @@ namespace Tsui.ProfilerInsight.Tests.AI
         public void ClaudeRejectsCliErrorsAndMissingReports(string output, string expected)
         {
             var provider = Create(AIChannel.ClaudeCli, new FakeCliRunner(_ => new CliProcessResult(0, output)), MakeFile("claude"));
-            Assert.That(Assert.Throws<AIProviderException>(() => provider.Request("p", null, null, TimeSpan.FromSeconds(1), CancellationToken.None)).Message,
+            Assert.That(Assert.Throws<AIProviderException>(() => provider.Request(new AIAnalysisRequest("p", null, null, TimeSpan.FromSeconds(1)), CancellationToken.None)).Message,
                 Does.Contain(expected).And.Not.Contain("private error"));
         }
 
@@ -355,12 +355,12 @@ namespace Tsui.ProfilerInsight.Tests.AI
             const string invalidReport = "{\"title\":\"incomplete\"}";
             var output = "{\"result\":\"{\\\"title\\\":\\\"incomplete\\\"}\"}";
             var provider = Create(AIChannel.ClaudeCli, new FakeCliRunner(_ => new CliProcessResult(0, output)), MakeFile("claude.cmd"));
-            var raw = provider.Request("p", null, null, TimeSpan.FromSeconds(1), CancellationToken.None);
+            var raw = provider.Request(new AIAnalysisRequest("p", null, null, TimeSpan.FromSeconds(1)), CancellationToken.None);
             Assert.That(raw, Is.EqualTo(invalidReport));
             Assert.Throws<AIProviderException>(() => AnalysisReportParser.Parse(raw));
 
             output = "[{\"type\":\"system\"},{\"type\":\"result\",\"structured_output\":" + AnalysisTestData.ValidReport + "}]";
-            Assert.That(provider.Request("p", null, null, TimeSpan.FromSeconds(1), CancellationToken.None),
+            Assert.That(provider.Request(new AIAnalysisRequest("p", null, null, TimeSpan.FromSeconds(1)), CancellationToken.None),
                 Is.EqualTo(AnalysisTestData.ValidReport));
         }
 
@@ -369,7 +369,7 @@ namespace Tsui.ProfilerInsight.Tests.AI
         {
             var binary = MakeFile("codex.cmd");
             var provider = Create(AIChannel.CodexCli, new FakeCliRunner(_ => new CliProcessResult(0)), binary);
-            Assert.That(Assert.Throws<AIProviderException>(() => provider.Request("p", null, null, TimeSpan.FromSeconds(1), CancellationToken.None)).Message,
+            Assert.That(Assert.Throws<AIProviderException>(() => provider.Request(new AIAnalysisRequest("p", null, null, TimeSpan.FromSeconds(1)), CancellationToken.None)).Message,
                 Does.Contain("did not write a report"));
 
             provider = Create(AIChannel.CodexCli, new FakeCliRunner(call =>
@@ -377,7 +377,7 @@ namespace Tsui.ProfilerInsight.Tests.AI
                 File.WriteAllText(Path.Combine(call.Directory, After(call.Arguments, "--output-last-message")), "not a report");
                 return new CliProcessResult(0);
             }), binary);
-            var raw = provider.Request("p", null, null, TimeSpan.FromSeconds(1), CancellationToken.None);
+            var raw = provider.Request(new AIAnalysisRequest("p", null, null, TimeSpan.FromSeconds(1)), CancellationToken.None);
             Assert.Throws<AIProviderException>(() => AnalysisReportParser.Parse(raw));
         }
 
