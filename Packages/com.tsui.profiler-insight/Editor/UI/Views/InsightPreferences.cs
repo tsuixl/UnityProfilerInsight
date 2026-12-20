@@ -47,7 +47,7 @@ namespace Tsui.ProfilerInsight.UI.Views
 
     internal sealed class InsightSettingsView : IDisposable
     {
-        private const float LabelWidth = 205;
+        private const string StyleSheetPath = "Packages/com.tsui.profiler-insight/Editor/UI/Styles/InsightPreferences.uss";
         private static readonly TimeSpan ModelTimeout = TimeSpan.FromSeconds(30);
         private static readonly AIModelInfo CustomModelChoice = new AIModelInfo(null);
 
@@ -67,100 +67,110 @@ namespace Tsui.ProfilerInsight.UI.Views
             this.save = save;
             this.applyDetection = applyDetection;
             this.createProvider = createProvider;
-            Element = new ScrollView();
-            Element.style.flexGrow = 1;
+            Element = new ScrollView { viewDataKey = "profiler-insight-preferences" };
+            Element.AddToClassList("insight-settings-page");
+            var styleSheet = AssetDatabase.LoadAssetAtPath<StyleSheet>(StyleSheetPath);
+            if (styleSheet != null)
+                Element.styleSheets.Add(styleSheet);
+            else
+                Element.style.flexGrow = 1;
             Element.RegisterCallback<DetachFromPanelEvent>(_ => Dispose());
-            BuildDetection(AddSection(Element, "Detection"));
-            BuildStorage(AddSection(Element, "Storage"));
-            BuildAI(AddSection(Element, "AI"));
+            BuildDetection(AddTopSection("Detection", "detection"));
+            BuildStorage(AddTopSection("Storage", "storage"));
+            BuildAI(AddTopSection("AI", "ai"));
         }
 
         public VisualElement Element { get; }
 
         private void BuildDetection(VisualElement section)
         {
-            var monitoring = new Toggle("Enable Monitoring") { value = settings.monitoringEnabled };
+            var monitoring = new Toggle { name = "enable-monitoring", value = settings.monitoringEnabled };
             monitoring.RegisterValueChangedCallback(change => Change(() => settings.monitoringEnabled = change.newValue, applyDetection));
-            AddField(section, monitoring);
+            AddField(section, "Enable Monitoring", monitoring);
             // 工具栏也可修改监控开关。
             monitoring.schedule.Execute(() => monitoring.SetValueWithoutNotify(settings.monitoringEnabled)).Every(250);
 
-            var mode = new EnumField("Mode", settings.mode);
+            var mode = new EnumField(null, settings.mode) { name = "detection-mode" };
             mode.RegisterValueChangedCallback(change => Change(() => settings.mode = (DetectionMode)change.newValue, applyDetection));
-            AddField(section, mode);
-            AddNumber(section, new FloatField("Fixed Threshold (ms)") { name = "fixed-threshold" }, settings.fixedThresholdMs,
+            AddField(section, "Mode", mode);
+            AddNumber(section, "Fixed Threshold (ms)", new FloatField { name = "fixed-threshold" }, settings.fixedThresholdMs,
                 value => value > 0 && !float.IsInfinity(value), "Enter a finite value greater than zero.",
                 value => settings.fixedThresholdMs = value, applyDetection);
-            AddNumber(section, new FloatField("Dynamic Multiplier"), settings.dynamicMultiplier,
+            AddNumber(section, "Dynamic Multiplier", new FloatField { name = "dynamic-multiplier" }, settings.dynamicMultiplier,
                 value => value > 0 && !float.IsInfinity(value), "Enter a finite value greater than zero.",
                 value => settings.dynamicMultiplier = value, applyDetection);
-            AddNumber(section, new IntegerField("Target Frame Rate"), settings.targetFrameRate,
+            AddNumber(section, "Target Frame Rate", new IntegerField { name = "target-frame-rate" }, settings.targetFrameRate,
                 value => value > 0, "Enter a frame rate greater than zero.", value => settings.targetFrameRate = value, applyDetection);
-            AddNumber(section, new IntegerField("Baseline Window"), settings.baselineWindow,
+            AddNumber(section, "Baseline Window", new IntegerField { name = "baseline-window" }, settings.baselineWindow,
                 value => value >= Math.Max(1, settings.minBaselineFrames) && value <= 100000,
                 "Enter a window between the minimum baseline frame count and 100,000.",
                 value => settings.baselineWindow = value, applyDetection);
-            AddNumber(section, new IntegerField("Minimum Baseline Frames"), settings.minBaselineFrames,
+            AddNumber(section, "Minimum Baseline Frames", new IntegerField { name = "minimum-baseline-frames" }, settings.minBaselineFrames,
                 value => value > 0 && value <= settings.baselineWindow, "Enter a frame count between 1 and the baseline window.",
                 value => settings.minBaselineFrames = value, applyDetection);
-            AddNumber(section, new IntegerField("Maximum Segment Frames"), settings.maxSegmentFrames,
+            AddNumber(section, "Maximum Segment Frames", new IntegerField { name = "maximum-segment-frames" }, settings.maxSegmentFrames,
                 value => value > 0, "Enter a frame count greater than zero.", value => settings.maxSegmentFrames = value, applyDetection);
         }
 
         private void BuildStorage(VisualElement section)
         {
             section.Add(new HelpBox("Storage changes take effect after the next script reload or editor restart.", HelpBoxMessageType.Info));
-            AddText(section, "Data Directory", settings.dataDirectory, value => settings.dataDirectory = value);
-            AddNumber(section, new IntegerField("Maximum Records per Session"), settings.maxRecords,
+            AddText(section, "Data Directory", "data-directory", settings.dataDirectory, value => settings.dataDirectory = value);
+            AddNumber(section, "Maximum Records per Session", new IntegerField { name = "max-records" }, settings.maxRecords,
                 value => value >= 0, "Enter zero or a positive record limit.", value => settings.maxRecords = value);
-            AddNumber(section, new IntegerField("Maximum Sessions"), settings.maxSessions,
+            AddNumber(section, "Maximum Sessions", new IntegerField { name = "max-sessions" }, settings.maxSessions,
                 value => value > 0, "Enter a session limit greater than zero.", value => settings.maxSessions = value);
         }
 
         private void BuildAI(VisualElement section)
         {
-            AddChoice(section, "Default Channel",
+            AddChoice(section, "Default Channel", "default-channel",
                 new[] { "Auto", "Claude Code CLI", "Codex CLI", "DeepSeek API", "OpenAI Compatible API" },
-                (int)settings.defaultAIChannel, index => settings.defaultAIChannel = (AIChannel)index);
-            AddNumber(section, new IntegerField("Request Timeout (seconds)"), settings.aiRequestTimeoutSeconds,
+                (int)settings.defaultAIChannel, index => settings.defaultAIChannel = (AIChannel)index, UpdateInUse);
+            AddNumber(section, "Request Timeout (seconds)", new IntegerField { name = "request-timeout" }, settings.aiRequestTimeoutSeconds,
                 value => value > 0 && value <= int.MaxValue / 1000, "Enter a timeout between 1 and 2,147,483 seconds.",
                 value => settings.aiRequestTimeoutSeconds = value);
-            AddChoice(section, "Report Language", new[] { "English", "Simplified Chinese" },
+            AddChoice(section, "Report Language", "report-language", new[] { "English", "Simplified Chinese" },
                 (int)settings.reportLanguage, index => settings.reportLanguage = (AIReportLanguage)index);
 
-            section.Add(new Button(() => _ = RefreshStatuses()) { text = "Refresh" });
-            BuildCli(section, AIChannel.ClaudeCli, "Claude Code CLI", settings.claudeExecutablePath,
+            var heading = new VisualElement();
+            heading.AddToClassList("insight-settings__channels-heading");
+            var title = new Label("Channels");
+            title.AddToClassList("insight-settings__channels-title");
+            heading.Add(title);
+            heading.Add(new Button(() => _ = RefreshStatuses()) { text = "Refresh" });
+            section.Add(heading);
+            BuildCli(section, AIChannel.ClaudeCli, "claude", "Claude Code CLI", settings.claudeExecutablePath,
                 value => settings.claudeExecutablePath = value, () => settings.claudeModel, value => settings.claudeModel = value,
                 () => settings.claudeEffort, value => settings.claudeEffort = value);
-            BuildCli(section, AIChannel.CodexCli, "Codex CLI", settings.codexExecutablePath,
+            BuildCli(section, AIChannel.CodexCli, "codex", "Codex CLI", settings.codexExecutablePath,
                 value => settings.codexExecutablePath = value, () => settings.codexModel, value => settings.codexModel = value,
                 () => settings.codexEffort, value => settings.codexEffort = value);
-            BuildHttp(section, AIChannel.DeepSeek, "DeepSeek API");
-            BuildHttp(section, AIChannel.OpenAICompatible, "OpenAI Compatible API");
+            BuildHttp(section, AIChannel.DeepSeek, "deepseek", "DeepSeek API");
+            BuildHttp(section, AIChannel.OpenAICompatible, "openai", "OpenAI Compatible API");
+            UpdateInUse();
         }
 
-        private void BuildCli(VisualElement parent, AIChannel channel, string title, string path, Action<string> setPath,
+        private void BuildCli(VisualElement parent, AIChannel channel, string name, string title, string path, Action<string> setPath,
             Func<string> getModel, Action<string> setModel, Func<string> getEffort, Action<string> setEffort)
         {
-            var section = AddSection(parent, title);
-            var controls = AddChannel(section, channel);
-            AddText(section, "Executable Path", path, setPath, () => _ = RefreshChannel(controls));
+            var section = AddSection(parent, title, name);
+            var controls = AddChannel(section, channel, name);
+            AddText(section, "Executable Path", name + "-path", path, setPath, () => _ = RefreshChannel(controls));
             BuildModelFields(section, controls, getModel, setModel, getEffort, setEffort, "Default");
         }
 
-        private void BuildHttp(VisualElement parent, AIChannel channel, string title)
+        private void BuildHttp(VisualElement parent, AIChannel channel, string name, string title)
         {
-            var section = AddSection(parent, title);
-            var controls = AddChannel(section, channel);
+            var section = AddSection(parent, title, name);
+            var controls = AddChannel(section, channel, name);
             var deepSeek = channel == AIChannel.DeepSeek;
             var environmentVariable = GetKeyEnvironmentVariable(channel);
 
-            var keyRow = AddRow(section);
-            var keyField = new TextField("API Key") { isPasswordField = true, isDelayed = true };
+            var keyField = new TextField { name = name + "-api-key", isPasswordField = true, isDelayed = true };
             keyField.SetValueWithoutNotify(keys.ReadStored(channel) ?? string.Empty);
             keyField.SetEnabled(string.IsNullOrWhiteSpace(environmentVariable));
-            keyField.style.flexGrow = 1;
-            AddField(keyRow, keyField);
+            var keyRow = AddField(section, "API Key", keyField);
             keyField.RegisterValueChangedCallback(change =>
             {
                 keys.Save(channel, change.newValue);
@@ -180,16 +190,16 @@ namespace Tsui.ProfilerInsight.UI.Views
             }
             else
             {
-                AddText(section, "Base URL", settings.openAICompatibleBaseUrl,
+                AddText(section, "Base URL", name + "-base-url", settings.openAICompatibleBaseUrl,
                     value => settings.openAICompatibleBaseUrl = value, () => _ = RefreshChannel(controls));
                 BuildModelFields(section, controls, () => settings.openAICompatibleModel, value => settings.openAICompatibleModel = value,
                     () => settings.openAICompatibleEffort, value => settings.openAICompatibleEffort = value, "Not set");
             }
 
-            var advanced = AddSection(section, "Advanced", !string.IsNullOrWhiteSpace(environmentVariable));
-            AddStatusLabel(advanced).text = "Read the API key from an environment variable instead of the key stored in Unity preferences. " +
+            var advanced = AddSection(section, "Advanced", name + "-advanced", !string.IsNullOrWhiteSpace(environmentVariable));
+            AddHint(advanced).text = "Read the API key from an environment variable instead of the key stored in Unity preferences. " +
                 "When set, the API Key field above is ignored.";
-            AddText(advanced, "Environment Variable", environmentVariable, value =>
+            AddText(advanced, "Environment Variable", name + "-key-env", environmentVariable, value =>
             {
                 if (deepSeek)
                     settings.deepSeekKeyEnvironmentVariable = value;
@@ -211,21 +221,27 @@ namespace Tsui.ProfilerInsight.UI.Views
                 choice == controls.EmptyModel ? emptyModelLabel : choice?.Id;
             string FormatEffort(string choice) => choice == string.Empty ? controls.DefaultEffortLabel : choice;
 
-            controls.Model = new PopupField<AIModelInfo>("Model", new List<AIModelInfo> { CustomModelChoice }, 0, FormatModel, FormatModel);
-            controls.CustomModel = new TextField("Custom Model") { isDelayed = true };
-            controls.CustomModel.style.display = DisplayStyle.None;
-            controls.Effort = new PopupField<string>("Reasoning Effort", new List<string> { string.Empty }, 0, FormatEffort, FormatEffort);
-            AddField(section, controls.Model);
-            AddField(section, controls.CustomModel);
-            AddField(section, controls.Effort);
-            controls.ModelStatus = AddStatusLabel(section, "model-status");
+            controls.Model = new PopupField<AIModelInfo>(null, new List<AIModelInfo> { CustomModelChoice }, 0, FormatModel, FormatModel)
+            {
+                name = controls.Name + "-model"
+            };
+            controls.CustomModel = new TextField { name = controls.Name + "-custom-model", isDelayed = true };
+            controls.Effort = new PopupField<string>(null, new List<string> { string.Empty }, 0, FormatEffort, FormatEffort)
+            {
+                name = controls.Name + "-effort"
+            };
+            AddField(section, "Model", controls.Model);
+            controls.CustomModelRow = AddField(section, "Custom Model", controls.CustomModel);
+            controls.CustomModelRow.style.display = DisplayStyle.None;
+            AddField(section, "Reasoning Effort", controls.Effort);
+            controls.ModelStatus = AddHint(section, "model-status");
             SetModelStatus(controls, string.Empty);
             RebuildModelChoices(controls);
             RebuildEffortChoices(controls);
 
             void SelectModel(string model)
             {
-                controls.CustomModel.style.display = DisplayStyle.None;
+                controls.CustomModelRow.style.display = DisplayStyle.None;
                 setModel(model);
                 RebuildModelChoices(controls);
                 RebuildEffortChoices(controls);
@@ -244,7 +260,7 @@ namespace Tsui.ProfilerInsight.UI.Views
                 }
 
                 controls.CustomModel.SetValueWithoutNotify(string.Empty);
-                controls.CustomModel.style.display = DisplayStyle.Flex;
+                controls.CustomModelRow.style.display = DisplayStyle.Flex;
                 controls.CustomModel.schedule.Execute(() =>
                 {
                     if (controls.Model.value == CustomModelChoice)
@@ -286,7 +302,7 @@ namespace Tsui.ProfilerInsight.UI.Views
 
         private static void CancelCustomModel(ChannelControls controls)
         {
-            controls.CustomModel.style.display = DisplayStyle.None;
+            controls.CustomModelRow.style.display = DisplayStyle.None;
             RebuildModelChoices(controls);
         }
 
@@ -308,7 +324,7 @@ namespace Tsui.ProfilerInsight.UI.Views
 
             choices.Add(CustomModelChoice);
             controls.Model.choices = choices;
-            controls.Model.SetValueWithoutNotify(controls.CustomModel.style.display.value == DisplayStyle.Flex ? CustomModelChoice : selected);
+            controls.Model.SetValueWithoutNotify(controls.CustomModelRow.style.display.value == DisplayStyle.Flex ? CustomModelChoice : selected);
         }
 
         private static bool RebuildEffortChoices(ChannelControls controls)
@@ -370,7 +386,7 @@ namespace Tsui.ProfilerInsight.UI.Views
                 if (!disposed && !query.IsCancellationRequested)
                 {
                     RebuildEffortChoices(controls);
-                    controls.Status.text = error is AIProviderException ? error.Message : "Could not check the channel status.";
+                    ShowStatusError(controls, error);
                 }
             }
             finally
@@ -388,14 +404,24 @@ namespace Tsui.ProfilerInsight.UI.Views
             controls.StatusQuery?.Cancel();
             var query = new CancellationTokenSource();
             controls.StatusQuery = query;
-            controls.Status.text = "Checking status…";
+            ShowStatus(controls, "TestNormal", "Checking…");
             try
             {
                 provider ??= createProvider(controls.Channel);
                 var status = await Task.Run(() => provider.GetStatus(query.Token), query.Token);
                 if (disposed || query.IsCancellationRequested)
                     return null;
-                controls.Status.text = status.Message;
+                controls.Availability = status.Availability;
+                var (icon, text) = status.Availability switch
+                {
+                    AIAvailability.Available => ("TestPassed", "Available"),
+                    AIAvailability.NotSignedIn => ("console.warnicon.sml", "Not signed in"),
+                    AIAvailability.NotConfigured => ("TestNormal", "Not configured"),
+                    AIAvailability.NotInstalled => ("TestNormal", "Not installed"),
+                    _ => ("console.erroricon.sml", "Unavailable")
+                };
+                ShowStatus(controls, icon, text, status.Availability == AIAvailability.Available ? null : status.Message);
+                UpdateInUse();
                 return status.Availability;
             }
             catch (OperationCanceledException) when (query.IsCancellationRequested)
@@ -405,7 +431,7 @@ namespace Tsui.ProfilerInsight.UI.Views
             catch (Exception error)
             {
                 if (!disposed && !query.IsCancellationRequested)
-                    controls.Status.text = error is AIProviderException ? error.Message : "Could not check the channel status.";
+                    ShowStatusError(controls, error);
                 return null;
             }
             finally
@@ -472,56 +498,108 @@ namespace Tsui.ProfilerInsight.UI.Views
             }
         }
 
-        private ChannelControls AddChannel(VisualElement section, AIChannel channel)
+        private ChannelControls AddChannel(Foldout section, AIChannel channel, string name)
         {
-            var controls = new ChannelControls { Channel = channel, Status = AddStatusLabel(section, "channel-status") };
+            section.viewDataKey = "profiler-insight-" + name;
+            section.AddToClassList("insight-settings__card");
+            section.contentContainer.AddToClassList("insight-settings__card-body");
+            var header = section.Q<Toggle>();
+            header.AddToClassList("insight-settings__card-header");
+
+            var inUse = new Label("In use") { name = "in-use", pickingMode = PickingMode.Ignore };
+            inUse.AddToClassList("insight-settings__badge");
+            header.Add(inUse);
+            var icon = new Image { scaleMode = ScaleMode.ScaleToFit, pickingMode = PickingMode.Ignore };
+            icon.AddToClassList("insight-settings__status-icon");
+            header.Add(icon);
+            var status = new Label { name = "channel-status", pickingMode = PickingMode.Ignore };
+            status.AddToClassList("insight-settings__status");
+            header.Add(status);
+
+            var controls = new ChannelControls
+            {
+                Channel = channel,
+                Name = name,
+                InUse = inUse,
+                StatusIcon = icon,
+                Status = status,
+                StatusHint = AddHint(section, "channel-status-hint")
+            };
+            ShowStatus(controls, "TestNormal", "Checking…");
             channels.Add(controls);
             return controls;
         }
 
-        private static Foldout AddSection(VisualElement parent, string label, bool expanded = true)
+        private void ShowStatusError(ChannelControls controls, Exception error)
         {
-            var section = new Foldout { text = label, value = expanded };
-            section.style.marginBottom = 4;
-            // 子分节与同页其他字段共用标签列。
-            if (parent is Foldout)
-                section.contentContainer.style.marginLeft = 0;
+            controls.Availability = null;
+            ShowStatus(controls, "console.erroricon.sml", "Unavailable",
+                error is AIProviderException ? error.Message : "Could not check the channel status.");
+            UpdateInUse();
+        }
+
+        private static void ShowStatus(ChannelControls controls, string icon, string text, string hint = null)
+        {
+            controls.StatusIcon.image = EditorGUIUtility.IconContent(icon)?.image;
+            controls.Status.text = text;
+            controls.StatusHint.text = hint ?? string.Empty;
+            controls.StatusHint.style.display = hint == null ? DisplayStyle.None : DisplayStyle.Flex;
+        }
+
+        private void UpdateInUse()
+        {
+            var selected = settings.defaultAIChannel;
+            if (selected == AIChannel.Auto)
+                selected = channels.FirstOrDefault(channel => channel.Availability == AIAvailability.Available)?.Channel ?? AIChannel.Auto;
+
+            foreach (var channel in channels)
+                channel.InUse.style.display = channel.Channel == selected ? DisplayStyle.Flex : DisplayStyle.None;
+        }
+
+        private Foldout AddTopSection(string label, string name)
+        {
+            var section = AddSection(Element, label, name);
+            section.viewDataKey = "profiler-insight-" + name;
+            section.AddToClassList("insight-settings__section");
+            section.Q<Toggle>().AddToClassList("insight-settings__section-title");
+            return section;
+        }
+
+        private static Foldout AddSection(VisualElement parent, string label, string name, bool expanded = true)
+        {
+            var section = new Foldout { name = name, text = label, value = expanded };
+            section.contentContainer.AddToClassList("insight-settings__section-body");
             parent.Add(section);
             return section;
         }
 
-        private static VisualElement AddRow(VisualElement parent)
-        {
-            var row = new VisualElement();
-            row.style.flexDirection = FlexDirection.Row;
-            parent.Add(row);
-            return row;
-        }
-
-        private static Label AddStatusLabel(VisualElement parent, string name = null)
+        private static Label AddHint(VisualElement parent, string name = null)
         {
             var label = new Label { name = name };
-            label.style.whiteSpace = WhiteSpace.Normal;
+            label.AddToClassList("insight-settings__hint");
             parent.Add(label);
             return label;
         }
 
-        private void AddChoice(VisualElement parent, string label, string[] choices, int index, Action<int> set)
+        private void AddChoice(VisualElement parent, string label, string name, string[] choices, int index, Action<int> set,
+            Action after = null)
         {
-            var field = new DropdownField(label, new List<string>(choices), index >= 0 && index < choices.Length ? index : 0);
-            field.RegisterValueChangedCallback(change => Change(() => set(Array.IndexOf(choices, change.newValue))));
-            AddField(parent, field);
+            var field = new DropdownField(null, new List<string>(choices), index >= 0 && index < choices.Length ? index : 0)
+            {
+                name = name
+            };
+            field.RegisterValueChangedCallback(change => Change(() => set(Array.IndexOf(choices, change.newValue)), after));
+            AddField(parent, label, field);
         }
 
-        private TextField AddText(VisualElement parent, string label, string value, Action<string> set, Action after = null)
+        private void AddText(VisualElement parent, string label, string name, string value, Action<string> set, Action after = null)
         {
-            var field = new TextField(label) { isDelayed = true, value = value ?? string.Empty };
+            var field = new TextField { name = name, isDelayed = true, value = value ?? string.Empty };
             field.RegisterValueChangedCallback(change => Change(() => set(change.newValue), after));
-            AddField(parent, field);
-            return field;
+            AddField(parent, label, field);
         }
 
-        private void AddNumber<T>(VisualElement parent, TextValueField<T> field, T value,
+        private void AddNumber<T>(VisualElement parent, string label, TextValueField<T> field, T value,
             Func<T, bool> valid, string message, Action<T> set, Action after = null)
         {
             field.SetValueWithoutNotify(value);
@@ -537,18 +615,21 @@ namespace Tsui.ProfilerInsight.UI.Views
                 else
                     field.SetValueWithoutNotify(change.previousValue);
             });
-            AddField(parent, field);
+            AddField(parent, label, field);
             parent.Add(help);
         }
 
-        private static void AddField<T>(VisualElement parent, BaseField<T> field)
+        private static VisualElement AddField<T>(VisualElement parent, string label, BaseField<T> field)
         {
-            var label = field.labelElement.style;
-            label.width = LabelWidth;
-            label.minWidth = LabelWidth;
-            label.maxWidth = LabelWidth;
-            label.flexShrink = 0;
-            parent.Add(field);
+            var row = new VisualElement();
+            row.AddToClassList("insight-settings__row");
+            var caption = new Label(label);
+            caption.AddToClassList("insight-settings__label");
+            row.Add(caption);
+            field.AddToClassList("insight-settings__field");
+            row.Add(field);
+            parent.Add(row);
+            return row;
         }
 
         private void Change(Action set, Action after = null)
@@ -561,7 +642,12 @@ namespace Tsui.ProfilerInsight.UI.Views
         private sealed class ChannelControls
         {
             public AIChannel Channel;
+            public string Name;
+            public AIAvailability? Availability;
+            public Label InUse;
+            public Image StatusIcon;
             public Label Status;
+            public Label StatusHint;
             public CancellationTokenSource StatusQuery;
             public Label ModelStatus;
             public CancellationTokenSource ModelQuery;
@@ -573,6 +659,7 @@ namespace Tsui.ProfilerInsight.UI.Views
             public AIModelInfo EmptyModel;
             public PopupField<AIModelInfo> Model;
             public TextField CustomModel;
+            public VisualElement CustomModelRow;
             public PopupField<string> Effort;
             public string DefaultEffortLabel = "Default";
 

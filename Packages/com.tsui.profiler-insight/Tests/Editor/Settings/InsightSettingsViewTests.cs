@@ -20,26 +20,169 @@ namespace Tsui.ProfilerInsight.Tests.Settings
     {
         private const string LegacyWindowName = "Tsui.ProfilerInsight.Tests.Settings.InsightSettingsTestWindow";
 
+        private static readonly string[] ChannelNames = { "claude", "codex", "deepseek", "openai" };
+
+        private static readonly string[] FieldNames =
+        {
+            "enable-monitoring", "detection-mode", "fixed-threshold", "dynamic-multiplier", "target-frame-rate",
+            "baseline-window", "minimum-baseline-frames", "maximum-segment-frames", "data-directory", "max-records",
+            "max-sessions", "default-channel", "request-timeout", "report-language",
+            "claude-path", "claude-model", "claude-custom-model", "claude-effort",
+            "codex-path", "codex-model", "codex-custom-model", "codex-effort",
+            "deepseek-api-key", "deepseek-model", "deepseek-custom-model", "deepseek-effort", "deepseek-key-env",
+            "openai-api-key", "openai-base-url", "openai-model", "openai-custom-model", "openai-effort", "openai-key-env"
+        };
+
         [Test]
         public void BuildsAllSectionsAndMasksBothApiKeys()
         {
             using var view = Create(new InsightSettingsValues(), () => { }, () => { });
-            var sections = view.Element.Query<Foldout>().ToList().Select(section => section.text);
+            var sections = view.Element.Query<Foldout>(className: "insight-settings__section").ToList();
+            var cards = view.Element.Query<Foldout>(className: "insight-settings__card").ToList();
             var passwordFields = view.Element.Query<TextField>().ToList().Where(field => field.isPasswordField);
 
-            Assert.That(sections, Is.EqualTo(new[]
-            {
-                "Detection", "Storage", "AI", "Claude Code CLI", "Codex CLI", "DeepSeek API", "Advanced",
-                "OpenAI Compatible API", "Advanced"
-            }));
-            Assert.That(passwordFields.Count(), Is.EqualTo(2));
+            Assert.That(sections.Select(section => section.text), Is.EqualTo(new[] { "Detection", "Storage", "AI" }));
+            Assert.That(cards.Select(card => card.text),
+                Is.EqualTo(new[] { "Claude Code CLI", "Codex CLI", "DeepSeek API", "OpenAI Compatible API" }));
+            var keys = sections.Concat(cards).Select(section => section.viewDataKey).ToArray();
+            Assert.That(keys, Is.All.Not.Empty);
+            Assert.That(keys, Is.Unique);
+            var refresh = view.Element.Q(className: "insight-settings__channels-heading").Q<Button>();
+            Assert.That(refresh.text, Is.EqualTo("Refresh"));
+            Assert.That(passwordFields.Select(field => field.name), Is.EquivalentTo(new[] { "deepseek-api-key", "openai-api-key" }));
             Assert.That(view.Element.Query<Button>().ToList().Any(button => button.text == "Fetch Models"), Is.False);
             Assert.That(view.Element.Query<PopupField<AIModelInfo>>().ToList(), Has.Count.EqualTo(4));
-            // DropdownField 继承自 PopupField<string>，只统计 Reasoning Effort 字段。
-            Assert.That(view.Element.Query<PopupField<string>>().ToList().Count(field => field.label == "Reasoning Effort"),
+            // DropdownField 也继承自 PopupField<string>。
+            Assert.That(view.Element.Query<PopupField<string>>().ToList().Count(field => field.name.EndsWith("-effort")),
                 Is.EqualTo(4));
-            Assert.That(passwordFields.Select(field => field.labelElement.style.width.value),
-                Is.All.EqualTo(Model(view, "Claude Code CLI").labelElement.style.width.value));
+        }
+
+        [Test]
+        public void NamesEachSettingsFieldExactlyOnce()
+        {
+            using var view = Create(new InsightSettingsValues(), () => { }, () => { });
+            var fields = view.Element.Query(className: "insight-settings__field").ToList();
+            Assert.That(fields.Select(field => field.name), Is.EquivalentTo(FieldNames));
+            foreach (var name in FieldNames)
+                Assert.That(view.Element.Query(name).ToList(), Has.Count.EqualTo(1), name);
+        }
+
+        [UnityTest]
+        public IEnumerator ShowsChannelStatusInTheHeaderAndDetailsOnlyWhenUnavailable()
+        {
+            var claude = new FakeProvider(AIChannel.ClaudeCli);
+            var codex = new FakeProvider(AIChannel.CodexCli) { Availability = AIAvailability.NotSignedIn };
+            var deepSeek = new FakeProvider(AIChannel.DeepSeek) { Availability = AIAvailability.NotConfigured };
+            var openAI = new FakeProvider(AIChannel.OpenAICompatible) { Availability = AIAvailability.NotInstalled };
+            using var view = Create(new InsightSettingsValues(), () => { }, () => { }, null, claude, codex, deepSeek, openAI);
+
+            foreach (var name in ChannelNames)
+                AssertChannelStatus(view, name, "Checking…");
+            AssertInUse(view);
+
+            yield return WaitForRefresh(view);
+
+            AssertChannelStatus(view, "claude", "Available");
+            AssertChannelStatus(view, "codex", "Not signed in", codex.StatusMessage);
+            AssertChannelStatus(view, "deepseek", "Not configured", deepSeek.StatusMessage);
+            AssertChannelStatus(view, "openai", "Not installed", openAI.StatusMessage);
+
+            claude.StatusError = new InvalidOperationException("Internal detail.");
+            codex.StatusError = new AIProviderException("Status could not be read.");
+            yield return WaitForRefresh(view);
+
+            AssertChannelStatus(view, "claude", "Unavailable", "Could not check the channel status.");
+            AssertChannelStatus(view, "codex", "Unavailable", codex.StatusError.Message);
+        }
+
+        [UnityTest]
+        public IEnumerator MarksOneChannelInUseAndUpdatesAfterSelectionOrStatusChanges()
+        {
+            var settings = new InsightSettingsValues { defaultAIChannel = AIChannel.OpenAICompatible };
+            var claude = new FakeProvider(AIChannel.ClaudeCli) { Availability = AIAvailability.NotSignedIn };
+            var codex = new FakeProvider(AIChannel.CodexCli);
+            var deepSeek = new FakeProvider(AIChannel.DeepSeek);
+            var saves = 0;
+            using var view = Create(settings, () => saves++, () => { }, null, claude, codex, deepSeek);
+            var window = ScriptableObject.CreateInstance<InsightTestWindow>();
+            try
+            {
+                window.ShowUtility();
+                window.rootVisualElement.Add(view.Element);
+                AssertInUse(view, "openai");
+                yield return WaitForRefresh(view);
+                AssertInUse(view, "openai");
+
+                var selected = view.Element.Q<DropdownField>("default-channel");
+                selected.index = (int)AIChannel.Auto;
+                Assert.That(settings.defaultAIChannel, Is.EqualTo(AIChannel.Auto));
+                Assert.That(saves, Is.EqualTo(1));
+                AssertInUse(view, "codex");
+
+                claude.Availability = AIAvailability.Available;
+                yield return WaitForRefresh(view);
+                AssertInUse(view, "claude");
+
+                claude.StatusError = new InvalidOperationException();
+                codex.Availability = AIAvailability.NotInstalled;
+                yield return WaitForRefresh(view);
+                AssertInUse(view, "deepseek");
+
+                deepSeek.Availability = AIAvailability.NotConfigured;
+                yield return WaitForRefresh(view);
+                AssertInUse(view);
+
+                selected.index = (int)AIChannel.ClaudeCli;
+                AssertInUse(view, "claude");
+            }
+            finally
+            {
+                InsightTestWindow.CloseAndForget(window);
+            }
+        }
+
+        [UnityTest]
+        public IEnumerator AlignsVisibleInputsAcrossSectionsAndCards()
+        {
+            using var view = Create(new InsightSettingsValues(), () => { }, () => { });
+            var window = ScriptableObject.CreateInstance<InsightTestWindow>();
+            try
+            {
+                window.ShowUtility();
+                window.position = new Rect(window.position.position, new Vector2(780, 640));
+                window.rootVisualElement.Add(view.Element);
+                yield return null;
+                foreach (var foldout in view.Element.Query<Foldout>().ToList())
+                    foldout.value = true;
+                var model = Model(view, "claude");
+                model.value = model.choices.Last();
+
+                var fields = view.Element.Query(className: "insight-settings__field").ToList();
+                var inputs = fields.Select(field => field.Q(className: "unity-base-field__input")).ToArray();
+                Assert.That(inputs, Is.All.Not.Null);
+                Assert.That(view.Element.styleSheets.count, Is.GreaterThan(0));
+                var stopwatch = Stopwatch.StartNew();
+                while (stopwatch.Elapsed < TimeSpan.FromSeconds(5))
+                {
+                    yield return null;
+                    var visible = inputs.Where(IsDisplayed).ToArray();
+                    if (visible.Length == 0 || !visible.All(input => HasLayout(input.worldBound.width)))
+                        continue;
+
+                    Assert.That(fields.Where(IsDisplayed).Select(field => field.name), Is.EquivalentTo(
+                        FieldNames.Where(name => !name.EndsWith("-custom-model") || name == "claude-custom-model")));
+                    Assert.That(visible.Max(input => input.worldBound.xMin) - visible.Min(input => input.worldBound.xMin),
+                        Is.LessThanOrEqualTo(1f),
+                        string.Join(" | ", visible.Select(input => $"{input.parent.name}={input.worldBound.xMin:F2}")));
+                    yield break;
+                }
+
+                Assert.Inconclusive("UI Toolkit did not lay out the visible settings inputs within five seconds.");
+            }
+            finally
+            {
+                InsightTestWindow.CloseAndForget(window);
+            }
         }
 
         [Test]
@@ -94,10 +237,10 @@ namespace Tsui.ProfilerInsight.Tests.Settings
 
             yield return WaitForRefresh(view);
 
-            var cliModel = Model(view, "Claude Code CLI");
+            var cliModel = Model(view, "claude");
             Assert.That(ChoiceLabels(cliModel), Is.EqualTo(new[] { "Default", "second", "first", "saved-model", "Custom…" }));
             Assert.That(cliModel.value.Id, Is.EqualTo("saved-model"));
-            var apiModel = Model(view, "DeepSeek API");
+            var apiModel = Model(view, "deepseek");
             Assert.That(ChoiceLabels(apiModel), Is.EqualTo(new[] { "api-model", OpenAICompatibleProvider.DefaultDeepSeekModel, "Custom…" }));
             Assert.That(apiModel.value.Id, Is.EqualTo(OpenAICompatibleProvider.DefaultDeepSeekModel));
             Assert.That(settings.deepSeekModel, Is.Empty);
@@ -117,14 +260,14 @@ namespace Tsui.ProfilerInsight.Tests.Settings
                 window.rootVisualElement.Add(view.Element);
                 yield return WaitForRefresh(view);
 
-                var model = Model(view, "Claude Code CLI");
-                var custom = Section(view, "Claude Code CLI").Query<TextField>().ToList().Single(field => field.label == "Custom Model");
+                var model = Model(view, "claude");
+                var custom = view.Element.Q<TextField>("claude-custom-model");
                 model.value = model.choices[1];
                 Assert.That(settings.claudeModel, Is.EqualTo("catalog-model"));
                 Assert.That(saves, Is.EqualTo(1));
 
                 model.value = model.choices.Last();
-                Assert.That(custom.style.display.value, Is.EqualTo(DisplayStyle.Flex));
+                Assert.That(custom.parent.style.display.value, Is.EqualTo(DisplayStyle.Flex));
                 Assert.That(custom.value, Is.Empty);
                 Assert.That(custom.isDelayed, Is.True);
                 Assert.That(settings.claudeModel, Is.EqualTo("catalog-model"));
@@ -134,14 +277,14 @@ namespace Tsui.ProfilerInsight.Tests.Settings
                 Assert.That(settings.claudeModel, Is.EqualTo("local-model"));
                 Assert.That(model.value.Id, Is.EqualTo("local-model"));
                 Assert.That(ChoiceLabels(model), Is.EqualTo(new[] { "Default", "catalog-model", "local-model", "Custom…" }));
-                Assert.That(custom.style.display.value, Is.EqualTo(DisplayStyle.None));
+                Assert.That(custom.parent.style.display.value, Is.EqualTo(DisplayStyle.None));
                 Assert.That(saves, Is.EqualTo(2));
 
                 model.value = model.choices.Last();
                 custom.value = "   ";
                 Assert.That(model.value.Id, Is.EqualTo("local-model"));
                 Assert.That(settings.claudeModel, Is.EqualTo("local-model"));
-                Assert.That(custom.style.display.value, Is.EqualTo(DisplayStyle.None));
+                Assert.That(custom.parent.style.display.value, Is.EqualTo(DisplayStyle.None));
                 Assert.That(saves, Is.EqualTo(2));
             }
             finally
@@ -166,13 +309,13 @@ namespace Tsui.ProfilerInsight.Tests.Settings
                 window.rootVisualElement.Add(view.Element);
                 yield return WaitForRefresh(view);
 
-                var effort = Effort(view, "Codex CLI");
+                var effort = Effort(view, "codex");
                 Assert.That(ChoiceLabels(effort), Is.EqualTo(new[] { "Default (low)", "low", "high" }));
                 Assert.That(effort.value, Is.Empty);
                 Assert.That(settings.codexEffort, Is.Empty);
                 Assert.That(saves, Is.EqualTo(1));
 
-                var model = Model(view, "Codex CLI");
+                var model = Model(view, "codex");
                 model.value = model.choices.Single(choice => choice.Id == "second-model");
                 Assert.That(ChoiceLabels(effort), Is.EqualTo(new[] { "Default (medium)", "medium", "xhigh" }));
                 effort.value = "xhigh";
@@ -216,20 +359,20 @@ namespace Tsui.ProfilerInsight.Tests.Settings
             Assert.That(deepSeek.FetchCount, Is.Zero);
             Assert.That(compatible.FetchCount, Is.EqualTo(1));
             Assert.That(compatible.FetchTimeout, Is.EqualTo(TimeSpan.FromSeconds(30)));
-            Assert.That(ChoiceLabels(Model(view, "OpenAI Compatible API")), Is.EqualTo(new[] { "Not set", "api-model", "Custom…" }));
-            Assert.That(Model(view, "OpenAI Compatible API").value.Id, Is.Empty);
-            var effort = Effort(view, "Claude Code CLI");
+            Assert.That(ChoiceLabels(Model(view, "openai")), Is.EqualTo(new[] { "Not set", "api-model", "Custom…" }));
+            Assert.That(Model(view, "openai").value.Id, Is.Empty);
+            var effort = Effort(view, "claude");
             Assert.That(ChoiceLabels(effort), Is.EqualTo(new[] { "Default", "low", "medium", "high", "xhigh", "extra" }));
             Assert.That(effort.value, Is.EqualTo("extra"));
-            Assert.That(ModelStatus(view, "Claude Code CLI"), Is.Empty);
-            Assert.That(ModelStatus(view, "DeepSeek API"), Is.Empty);
+            Assert.That(ModelStatus(view, "claude"), Is.Empty);
+            Assert.That(ModelStatus(view, "deepseek"), Is.Empty);
 
             settings.openAICompatibleBaseUrl = " ";
             yield return WaitForRefresh(view);
 
             Assert.That(compatible.FetchCount, Is.EqualTo(1));
-            Assert.That(ChoiceLabels(Model(view, "OpenAI Compatible API")), Is.EqualTo(new[] { "Not set", "Custom…" }));
-            Assert.That(ModelStatus(view, "OpenAI Compatible API"), Is.Empty);
+            Assert.That(ChoiceLabels(Model(view, "openai")), Is.EqualTo(new[] { "Not set", "Custom…" }));
+            Assert.That(ModelStatus(view, "openai"), Is.Empty);
         }
 
         [UnityTest]
@@ -252,28 +395,26 @@ namespace Tsui.ProfilerInsight.Tests.Settings
 
                 yield return WaitForRefresh(view);
                 Assert.That(compatible.FetchCount, Is.Zero);
-                var deepSeek = Section(view, "DeepSeek API");
-                var openAI = Section(view, "OpenAI Compatible API");
-                Assert.That(Advanced(view, "DeepSeek API").value, Is.True);
-                Assert.That(deepSeek.Query<TextField>().ToList().Single(field => field.isPasswordField).enabledSelf, Is.False);
-                var advanced = Advanced(view, "OpenAI Compatible API");
-                var key = openAI.Query<TextField>().ToList().Single(field => field.isPasswordField);
+                Assert.That(Advanced(view, "deepseek").value, Is.True);
+                Assert.That(view.Element.Q<TextField>("deepseek-api-key").enabledSelf, Is.False);
+                var advanced = Advanced(view, "openai");
+                var key = view.Element.Q<TextField>("openai-api-key");
                 Assert.That(advanced.value, Is.False);
                 Assert.That(key.enabledSelf, Is.True);
 
                 advanced.value = true;
-                var environment = advanced.Query<TextField>().ToList().Single(field => field.label == "Environment Variable");
+                var environment = view.Element.Q<TextField>("openai-key-env");
                 environment.value = "TEST_OPENAI_KEY";
                 Assert.That(key.enabledSelf, Is.False);
                 Assert.That(settings.openAICompatibleKeyEnvironmentVariable, Is.EqualTo("TEST_OPENAI_KEY"));
                 Assert.That(saves, Is.EqualTo(1));
 
-                var model = Model(view, "OpenAI Compatible API");
+                var model = Model(view, "openai");
                 var stopwatch = Stopwatch.StartNew();
                 while (model.choices.Count < 3 && stopwatch.Elapsed < TimeSpan.FromSeconds(5))
                     yield return null;
                 Assert.That(ChoiceLabels(model), Is.EqualTo(new[] { "Not set", "api-model", "Custom…" }),
-                    $"模型目录状态 {ModelStatus(view, "OpenAI Compatible API")}");
+                    $"模型目录状态 {ModelStatus(view, "openai")}");
                 Assert.That(compatible.FetchCount, Is.EqualTo(1));
 
                 environment.value = "";
@@ -299,10 +440,10 @@ namespace Tsui.ProfilerInsight.Tests.Settings
 
             yield return WaitForRefresh(view);
 
-            Assert.That(ModelStatus(view, "Claude Code CLI"), Is.EqualTo("Model list unavailable."));
-            Assert.That(ChoiceLabels(Model(view, "Claude Code CLI")), Is.EqualTo(new[] { "Default", "saved-model", "Custom…" }));
-            Assert.That(ModelStatus(view, "Codex CLI"), Is.EqualTo("Could not load models."));
-            Assert.That(ModelStatus(view, "DeepSeek API"), Is.EqualTo("No models were returned. Choose Custom… to enter a model."));
+            Assert.That(ModelStatus(view, "claude"), Is.EqualTo("Model list unavailable."));
+            Assert.That(ChoiceLabels(Model(view, "claude")), Is.EqualTo(new[] { "Default", "saved-model", "Custom…" }));
+            Assert.That(ModelStatus(view, "codex"), Is.EqualTo("Could not load models."));
+            Assert.That(ModelStatus(view, "deepseek"), Is.EqualTo("No models were returned. Choose Custom… to enter a model."));
         }
 
         private static IEnumerator WaitForRefresh(InsightSettingsView view)
@@ -319,21 +460,47 @@ namespace Tsui.ProfilerInsight.Tests.Settings
             refresh.GetAwaiter().GetResult();
         }
 
-        private static Foldout Section(InsightSettingsView view, string title) =>
-            view.Element.Query<Foldout>().ToList().Single(section => section.text == title);
+        private static Foldout Advanced(InsightSettingsView view, string name) =>
+            view.Element.Q<Foldout>(name + "-advanced");
 
-        // 查询起点自身也会被匹配，因此用 Query 并按标题筛选分节内的 Advanced 折叠。
-        private static Foldout Advanced(InsightSettingsView view, string title) =>
-            Section(view, title).Query<Foldout>().ToList().Single(section => section.text == "Advanced");
+        private static PopupField<AIModelInfo> Model(InsightSettingsView view, string name) =>
+            view.Element.Q<PopupField<AIModelInfo>>(name + "-model");
 
-        private static PopupField<AIModelInfo> Model(InsightSettingsView view, string title) =>
-            Section(view, title).Q<PopupField<AIModelInfo>>();
+        private static PopupField<string> Effort(InsightSettingsView view, string name) =>
+            view.Element.Q<PopupField<string>>(name + "-effort");
 
-        private static PopupField<string> Effort(InsightSettingsView view, string title) =>
-            Section(view, title).Q<PopupField<string>>();
+        private static string ModelStatus(InsightSettingsView view, string name) =>
+            view.Element.Q<Foldout>(name).Q<Label>("model-status").text;
 
-        private static string ModelStatus(InsightSettingsView view, string title) =>
-            Section(view, title).Q<Label>("model-status").text;
+        private static void AssertChannelStatus(InsightSettingsView view, string name, string status, string message = null)
+        {
+            var card = view.Element.Q<Foldout>(name);
+            var header = card.Q<Toggle>();
+            var hint = card.contentContainer.Q<Label>("channel-status-hint");
+            Assert.That(header.Q<Label>("channel-status").text, Is.EqualTo(status), name);
+            Assert.That(header.Q<Image>(className: "insight-settings__status-icon").image, Is.Not.Null, name);
+            Assert.That(hint.style.display.value, Is.EqualTo(message == null ? DisplayStyle.None : DisplayStyle.Flex), name);
+            Assert.That(hint.text, Is.EqualTo(message ?? string.Empty), name);
+        }
+
+        private static void AssertInUse(InsightSettingsView view, params string[] expected)
+        {
+            var visible = ChannelNames.Where(name =>
+                view.Element.Q<Foldout>(name).Q<Label>("in-use").style.display.value == DisplayStyle.Flex);
+            Assert.That(visible, Is.EqualTo(expected));
+        }
+
+        private static bool IsDisplayed(VisualElement element)
+        {
+            for (var current = element; current != null; current = current.parent)
+            {
+                if (current.resolvedStyle.display == DisplayStyle.None)
+                    return false;
+            }
+            return true;
+        }
+
+        private static bool HasLayout(float width) => width > 0 && !float.IsInfinity(width);
 
         private static string[] ChoiceLabels<T>(PopupField<T> field) =>
             field.choices.Select(field.formatListItemCallback).ToArray();
@@ -362,6 +529,8 @@ namespace Tsui.ProfilerInsight.Tests.Settings
             public string DisplayName => Channel.ToString();
             public AIAvailability Availability { get; set; } = AIAvailability.Available;
             public IReadOnlyList<string> Efforts { get; } = new[] { "low", "medium", "high", "xhigh" };
+            public string StatusMessage => $"{Channel} provider reported {Availability}.";
+            public Exception StatusError { get; set; }
             public Exception Error { get; set; }
             public int FetchCount { get; private set; }
             public TimeSpan FetchTimeout { get; private set; }
@@ -369,7 +538,9 @@ namespace Tsui.ProfilerInsight.Tests.Settings
             public AIProviderStatus GetStatus(CancellationToken cancellation)
             {
                 cancellation.ThrowIfCancellationRequested();
-                return new AIProviderStatus(Availability, Availability.ToString());
+                if (StatusError != null)
+                    throw StatusError;
+                return new AIProviderStatus(Availability, StatusMessage);
             }
 
             public AIModelCatalog FetchModels(TimeSpan timeout, CancellationToken cancellation)
