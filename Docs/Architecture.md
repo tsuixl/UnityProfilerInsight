@@ -162,9 +162,10 @@ AI 层通过 `IAIProvider` 接口接入多种通道，分析只在用户点击�
 
 ### 工程源码访问
 
-- 四种通道共用 `Editor/AI/Source/` 下的源码访问层，该层不依赖 Unity API。公共层以只读方式访问工程根目录内不超过 1 MB 的 UTF-8 文本文件，拒绝含 NUL 的文件和越界路径，隐藏重解析点（如符号链接、Junction）以及以 `.` 开头的文件与目录。默认按 `Assets/`、`Packages/`、`ProjectSettings/`、`Library/PackageCache/` 的顺序搜索。搜索遍历跳过以 `~` 结尾的目录、`.meta`、已知二进制扩展名和 Unity 序列化资源，仍可直接指定可见的文本文件读取或搜索。公共层每次分析最多执行 30 次操作，累计返回不超过 300 000 字符。
-- 分析开始时，插件根据耗时排行中形如 `类型.方法()` 的脚本 Marker 查找对应脚本。按文件名依次查找 `Assets/`、`Packages/`、`Library/PackageCache/`，按类型声明查找时只扫描 `Assets/` 和 `Packages/`。文件不超过 400 行且能放入剩余额度时，附上整个文件，每个文件只附一次。其他情况附上方法源码，找不到方法时取前 80 行。摘录合计不超过 40 000 字符，四种通道均可收到这些摘录。
-- HTTP 通道（DeepSeek、OpenAI Compatible）通过函数调用请求 `search_code`、`read_file`、`list_directory`。插件执行工具并回传结果，带工具的请求最多 12 次。服务端不支持函数调用时退回单次请求，保留自动附上的源码摘录。
+- 工程源码访问范围是工程根目录内的文本文件。插件的只读源码访问层位于 `Editor/AI/Source/`，不依赖 Unity API。重解析点（如符号链接和 Junction）不可见，以 `.` 开头的文件和目录也不可见，因为可能含有凭据。文本按宽松 UTF-8 解码，文件开头最多 8192 字节用于检查 NUL。默认按 `Assets/`、`Packages/`、`ProjectSettings/`、`Library/PackageCache/` 的顺序搜索，遍历时跳过已知二进制文件。
+- 源码访问不设文件大小、操作次数或累计字符上限。模型自行决定调查范围，由请求总超时收尾。单次读取默认返回 500 行，最多返回 2000 行，可从提示的行号继续。每行最多显示 2000 个字符。单次搜索最多返回 100 条，每条最多显示 200 个字符，可缩小路径或细化查询。单次列目录最多返回 1000 项。
+- 分析开始时，插件根据耗时排行中形如 `类型.方法()` 的脚本 Marker 查找对应脚本。按文件名依次查找 `Assets/`、`Packages/`、`Library/PackageCache/`，按类型声明查找时只扫描 `Assets/` 和 `Packages/`。文件不超过 400 行且能放入剩余额度时，附上整个文件，每个文件只附一次。其他情况附上最多 150 行方法源码，找不到方法时取前 80 行。摘录合计不超过 40 000 字符，四种通道均可收到这些摘录。
+- HTTP 通道（DeepSeek、OpenAI Compatible）通过函数调用请求 `search_code`、`read_file`、`list_directory`。插件执行工具并回传结果。HTTP 请求和工具执行共用总超时，剩余时间不足时要求模型直接写报告。服务端不支持函数调用时退回单次请求，保留自动附上的源码摘录。
 - 本机 CLI 仍在临时空目录中运行，结束后清理，且不加载工程内的 `CLAUDE.md` 或 `AGENTS.md`。Claude Code 的 `--add-dir` 指向工程根目录，使用只读工具 `Read`、`Grep`、`Glob`，禁用 Hooks、MCP 和会话保存。Claude 经 `.cmd` 或 `.bat` 启动时不传目录，只使用提示词中的源码摘录。Codex 在临时会话的只读沙箱中用 shell 查看源码，禁用 Hooks、插件和 Web Search。`--ignore-user-config` 会跳过用户配置，默认批准策略会拒绝非交互会话中的命令，因此启用源码访问时追加 `-c approval_policy=never`，并在 Windows 上用 `-c windows.sandbox=<mode>` 沿用用户 Codex 配置中的沙箱实现，读不到有效值时使用 `unelevated`。沙箱禁止写入与联网，Codex 的读取范围由提示词约束。关闭源码访问时，Claude Code 工具和 Codex shell 工具均禁用。
 - `Read Project Source` 默认开启，读取到的工程文件内容会发送给所选的 AI 服务商。关闭后，分析只发送性能统计和 Marker 名称。
 

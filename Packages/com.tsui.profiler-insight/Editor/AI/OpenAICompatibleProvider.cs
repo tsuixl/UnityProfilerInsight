@@ -25,7 +25,6 @@ namespace Tsui.ProfilerInsight.AI
         public const string DeepSeekBaseUrl = "https://api.deepseek.com";
         public const string DefaultDeepSeekModel = "deepseek-flash";
 
-        private const int MaxToolRequests = 12;
         private const string ReportInstructions = "Respond only with a JSON object matching the requested schema.";
         private const string SourceInstructions = "Use the provided tools to inspect project source when it helps. " +
             "When you are done, respond only with a JSON object matching the requested schema.";
@@ -36,15 +35,20 @@ namespace Tsui.ProfilerInsight.AI
         private readonly string baseUrl;
         private readonly string model;
         private readonly ResolvedApiKey key;
+        private readonly Func<TimeSpan> sourceTimestamp;
+        private readonly Func<ProjectSourceAccess, string, string, CancellationToken, string> executeSourceTool;
 
         public OpenAICompatibleProvider(AIChannel channel, IHttpTransport transport, string baseUrl,
-            string model, ResolvedApiKey key)
+            string model, ResolvedApiKey key, Func<TimeSpan> sourceTimestamp = null,
+            Func<ProjectSourceAccess, string, string, CancellationToken, string> executeSourceTool = null)
         {
             Channel = channel;
             this.transport = transport;
             this.baseUrl = (channel == AIChannel.DeepSeek ? DeepSeekBaseUrl : baseUrl)?.TrimEnd('/');
             this.model = channel == AIChannel.DeepSeek && string.IsNullOrWhiteSpace(model) ? DefaultDeepSeekModel : model;
             this.key = key;
+            this.sourceTimestamp = sourceTimestamp;
+            this.executeSourceTool = executeSourceTool ?? SourceTools.Execute;
         }
 
         public AIChannel Channel { get; }
@@ -102,25 +106,27 @@ namespace Tsui.ProfilerInsight.AI
                 "{\"role\":\"system\",\"content\":" + JsonFields.WriteString(SourceInstructions) + "}",
                 "{\"role\":\"user\",\"content\":" + JsonFields.WriteString(request.Prompt ?? string.Empty) + "}"
             };
+            var started = sourceTimestamp?.Invoke() ?? TimeSpan.Zero;
+            var reportReserve = ReportReserve(request.Timeout);
             var useResponseFormat = true;
-            var budgetExhausted = false;
-            for (var attempt = 1; attempt <= MaxToolRequests; attempt++)
+            while (true)
             {
-                ThrowIfCanceled(cancellation);
-                var reportOnly = budgetExhausted || attempt == MaxToolRequests;
                 var body = "{\"model\":" + JsonFields.WriteString(model) + ",\"messages\":[" +
                     string.Join(",", messages) + "],\"stream\":false,\"tools\":" + SourceTools.OpenAIToolsJson;
                 if (useResponseFormat)
                     body += ",\"response_format\":{\"type\":\"json_object\"}";
+                var remaining = RemainingTime();
+                var reportOnly = remaining < reportReserve;
                 if (reportOnly)
                     body += ",\"tool_choice\":\"none\"";
                 body = AddReasoningEffort(body + "}", effort);
 
-                var result = Send("/chat/completions", "POST", body, request.Timeout - elapsed.Elapsed, cancellation);
+                var result = Send("/chat/completions", "POST", body, remaining, cancellation);
+                RemainingTime();
                 var error = ReadBadRequest(result);
                 if (error?.IndexOf("response_format", StringComparison.OrdinalIgnoreCase) >= 0)
                 {
-                    if (useResponseFormat && attempt < MaxToolRequests)
+                    if (useResponseFormat)
                     {
                         useResponseFormat = false;
                         continue;
@@ -134,22 +140,51 @@ namespace Tsui.ProfilerInsight.AI
                 EnsureSuccess(result);
                 var report = ReadCompletion(result.Body, acceptTools: true, out var assistant, out var calls);
                 if (report != null)
+                {
+                    RemainingTime();
                     return report;
+                }
                 if (reportOnly)
-                    break;
+                    throw new AIProviderException($"{DisplayName} did not produce a report after reading source.");
 
                 // 原样回传消息，保留 DeepSeek 要求的 reasoning_content 及工具调用。
                 messages.Add(assistant);
-                budgetExhausted = AppendToolResults(request.Source, calls, messages, cancellation);
+                using var toolCancellation = CancellationTokenSource.CreateLinkedTokenSource(cancellation);
+                var toolTime = RemainingTime();
+                if (toolTime.TotalMilliseconds <= int.MaxValue)
+                    toolCancellation.CancelAfter((int)Math.Ceiling(toolTime.TotalMilliseconds));
+                try
+                {
+                    AppendToolResults(request.Source, calls, messages, toolCancellation.Token);
+                    toolCancellation.Token.ThrowIfCancellationRequested();
+                    RemainingTime();
+                }
+                catch (OperationCanceledException)
+                {
+                    ThrowIfCanceled(cancellation);
+                    if (toolCancellation.IsCancellationRequested)
+                        throw new AIProviderException($"{DisplayName} request timed out.");
+                    throw;
+                }
             }
 
-            throw new AIProviderException($"{DisplayName} did not produce a report after reading source.");
+            TimeSpan RemainingTime()
+            {
+                ThrowIfCanceled(cancellation);
+                var spent = sourceTimestamp == null ? elapsed.Elapsed : sourceTimestamp() - started;
+                var remaining = request.Timeout - spent;
+                if (remaining <= TimeSpan.Zero)
+                    throw new AIProviderException($"{DisplayName} request timed out.");
+                return remaining;
+            }
         }
 
-        private bool AppendToolResults(ProjectSourceAccess source, List<string> calls, List<string> messages,
+        internal static TimeSpan ReportReserve(TimeSpan timeout) =>
+            TimeSpan.FromTicks(Math.Min(timeout.Ticks / 2, Math.Max(TimeSpan.FromSeconds(60).Ticks, timeout.Ticks / 4)));
+
+        private void AppendToolResults(ProjectSourceAccess source, List<string> calls, List<string> messages,
             CancellationToken cancellation)
         {
-            var budgetExhausted = false;
             foreach (var call in calls)
             {
                 ThrowIfCanceled(cancellation);
@@ -171,23 +206,13 @@ namespace Tsui.ProfilerInsight.AI
                     throw UnexpectedCompletion();
                 }
 
-                string content;
-                try
-                {
-                    content = SourceTools.Execute(source, name, arguments, cancellation);
-                }
-                catch (OperationCanceledException)
-                {
-                    throw new OperationCanceledException($"{DisplayName} request was cancelled.", cancellation);
-                }
-
-                budgetExhausted |= content == ProjectSourceAccess.BudgetExhausted;
+                var content = executeSourceTool(source, name, arguments, cancellation);
+                cancellation.ThrowIfCancellationRequested();
                 if (ContainsKey(content))
                     content = "Error: this content cannot be sent.";
                 messages.Add("{\"role\":\"tool\",\"tool_call_id\":" + JsonFields.WriteString(id) +
                     ",\"content\":" + JsonFields.WriteString(content) + "}");
             }
-            return budgetExhausted;
         }
 
         public IReadOnlyList<string> Efforts => Channel == AIChannel.DeepSeek ? DeepSeekEfforts : OpenAICompatibleEfforts;

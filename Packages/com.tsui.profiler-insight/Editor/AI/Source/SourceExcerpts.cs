@@ -51,9 +51,17 @@ namespace Tsui.ProfilerInsight.AI
                 foreach (var hotspot in hotspots)
                 {
                     cancellation.ThrowIfCancellationRequested();
-                    if (hotspot.File == null || wholeFiles.Contains(hotspot.File.FullName) ||
-                        !ProjectSourceAccess.TryReadLines(hotspot.File, cancellation, out var lines, out _) ||
-                        lines.Count == 0)
+                    if (hotspot.File == null || wholeFiles.Contains(hotspot.File.FullName))
+                        continue;
+
+                    using var reader = ProjectSourceAccess.OpenText(hotspot.File, cancellation, out _);
+                    if (reader == null)
+                        continue;
+                    var lines = new List<string>();
+                    string line;
+                    while ((line = reader.ReadLine()) != null)
+                        lines.Add(line);
+                    if (lines.Count == 0)
                         continue;
 
                     var path = access.RelativePath(hotspot.File);
@@ -152,12 +160,13 @@ namespace Tsui.ProfilerInsight.AI
                 if (unresolved.Count == 0)
                     break;
                 cancellation.ThrowIfCancellationRequested();
-                if (!ProjectSourceAccess.TryReadLines(file, cancellation, out var lines, out _))
+                using var reader = ProjectSourceAccess.OpenText(file, cancellation, out _);
+                if (reader == null)
                     continue;
 
-                foreach (var line in lines)
+                string line;
+                while ((line = reader.ReadLine()) != null)
                 {
-                    cancellation.ThrowIfCancellationRequested();
                     if (line.IndexOf("class", StringComparison.Ordinal) < 0 &&
                         line.IndexOf("struct", StringComparison.Ordinal) < 0)
                         continue;

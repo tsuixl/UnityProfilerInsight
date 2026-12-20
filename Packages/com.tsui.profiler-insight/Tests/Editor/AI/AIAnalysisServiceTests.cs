@@ -1,6 +1,7 @@
 using System;
 using System.Collections.Generic;
 using System.Diagnostics;
+using System.IO;
 using System.Threading;
 using NUnit.Framework;
 using Tsui.ProfilerInsight.AI;
@@ -79,6 +80,28 @@ namespace Tsui.ProfilerInsight.Tests.AI
             Assert.That(report.ProviderName, Is.EqualTo(claudeAvailable ? claude.DisplayName : codex.DisplayName));
             Assert.That(report.ModelName, Is.EqualTo(claudeAvailable ? "ClaudeModel" : "CodexModel"));
             Assert.That(report.GeneratedAtUtc.Kind, Is.EqualTo(DateTimeKind.Utc));
+        }
+
+        [Test]
+        public void PassesTheConfiguredTimeoutIntoTheSourcePrompt()
+        {
+            AIAnalysisRequest received = null;
+            var provider = new TestAIProvider
+            {
+                Analyze = (request, _) =>
+                {
+                    received = request;
+                    return AnalysisTestData.ValidReport;
+                }
+            };
+            var options = new AIAnalysisOptions(AIChannel.Auto, timeoutSeconds: 73);
+            using var service = new AIAnalysisService(new[] { provider }, options, Path.GetTempPath);
+
+            Complete(service);
+
+            Assert.That(received.Source, Is.Not.Null);
+            Assert.That(received.Timeout, Is.EqualTo(TimeSpan.FromSeconds(73)));
+            Assert.That(received.Prompt, Does.Contain("You have about 73 seconds in total"));
         }
 
         [TestCase(AIChannel.ClaudeCli, " opus ", "high", "opus (high)")]

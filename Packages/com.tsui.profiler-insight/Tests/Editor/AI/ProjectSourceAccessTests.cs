@@ -123,12 +123,12 @@ namespace Tsui.ProfilerInsight.Tests.AI
         }
 
         [Test]
-        public void ListsAtMostTwoHundredEntries()
+        public void ListsAtMostOneThousandEntries()
         {
-            for (var i = 0; i < 201; i++)
+            for (var i = 0; i < 1001; i++)
                 Write($"Assets/Source{i}.cs", string.Empty);
             var listing = access.ListDirectory("Assets");
-            Assert.That(listing.Split('\n').Count(line => line.EndsWith(".cs", StringComparison.Ordinal)), Is.EqualTo(200));
+            Assert.That(listing.Split('\n').Count(line => line.EndsWith(".cs", StringComparison.Ordinal)), Is.EqualTo(1000));
             Assert.That(listing, Does.EndWith("More entries omitted."));
         }
 
@@ -146,7 +146,7 @@ namespace Tsui.ProfilerInsight.Tests.AI
         }
 
         [Test]
-        public void SearchTraversesDefaultRootsInOrderAndSkipsNoisyFiles()
+        public void SearchTraversesDefaultRootsInOrderAndIncludesUnityText()
         {
             Write("Assets/Scripts/Nested/A.cs", "Match");
             Write("Packages/P.json", "Match");
@@ -154,13 +154,21 @@ namespace Tsui.ProfilerInsight.Tests.AI
             Write("Library/PackageCache/com.example/C.cs", "Match");
             Write("Assets/A.cs.meta", "Match");
             Write("Assets/Texture.PNG", "Match");
+            Write("Assets/Assembly.dll", "Match");
+            Write("Assets/Profile.raw", "Match");
             Write("Assets/Resource.asset", "Match");
             Write("Assets/Resource.prefab", "Match");
             Write("Packages/Samples~/S.cs", "Match");
             Write("Docs/Other.md", "Match");
-            Assert.That(access.Search("Match"), Is.EqualTo("Assets/Scripts/Nested/A.cs:1: Match\nPackages/P.json:1: Match\n" +
-                "ProjectSettings/Settings.txt:1: Match\nLibrary/PackageCache/com.example/C.cs:1: Match\n"));
-            Assert.That(access.Search("Match", "Assets"), Is.EqualTo("Assets/Scripts/Nested/A.cs:1: Match\n"));
+            var lines = access.Search("Match").Split(new[] { '\n' }, StringSplitOptions.RemoveEmptyEntries);
+            var assetMatches = new[] { "Assets/Scripts/Nested/A.cs:1: Match", "Assets/A.cs.meta:1: Match",
+                "Assets/Resource.asset:1: Match", "Assets/Resource.prefab:1: Match" };
+            Assert.That(lines.Take(4), Is.EquivalentTo(assetMatches));
+            Assert.That(lines.Skip(4).Take(2), Is.EquivalentTo(new[] { "Packages/P.json:1: Match", "Packages/Samples~/S.cs:1: Match" }));
+            Assert.That(lines.Skip(6), Is.EqualTo(new[] { "ProjectSettings/Settings.txt:1: Match",
+                "Library/PackageCache/com.example/C.cs:1: Match" }));
+            Assert.That(access.Search("Match", "Assets").Split(new[] { '\n' }, StringSplitOptions.RemoveEmptyEntries),
+                Is.EquivalentTo(assetMatches));
             Assert.That(access.Search("Match", "Docs"), Is.EqualTo("Docs/Other.md:1: Match\n"));
         }
 
@@ -176,52 +184,91 @@ namespace Tsui.ProfilerInsight.Tests.AI
         public void SearchLimitsMatchesAndLineLength()
         {
             var matchedLine = "Hit " + new string('x', 250);
-            Write("Assets/Many.cs", string.Join("\n", Enumerable.Repeat(matchedLine, 51)));
+            Write("Assets/Many.cs", string.Join("\n", Enumerable.Repeat(matchedLine, 101)));
             var lines = access.Search("hit").Split('\n');
-            Assert.That(lines, Has.Length.EqualTo(51));
+            Assert.That(lines, Has.Length.EqualTo(101));
             Assert.That(lines[0], Is.EqualTo("Assets/Many.cs:1: " + matchedLine.Substring(0, 200)));
-            Assert.That(lines[49], Does.StartWith("Assets/Many.cs:50: "));
-            Assert.That(lines[50], Does.Contain("More matches"));
+            Assert.That(lines[99], Does.StartWith("Assets/Many.cs:100: "));
+            Assert.That(lines[100], Does.Contain("More matches").And.Contain("Narrow the path"));
         }
 
         [Test]
-        public void ReadsUtf8BomAndCapsLineCount()
+        public void ReadsUtf8BomAndPaginatesAtDefaultAndMaximumLineCounts()
         {
-            Write("Assets/Many.cs", string.Join("\n", Enumerable.Range(1, 500).Select(line => $"Value {line}")),
+            const string path = "Assets/Many.cs";
+            Write(path, string.Join("\n", Enumerable.Range(1, 2100).Select(line => $"Value {line}")),
                 new UTF8Encoding(true));
-            Assert.That(access.ReadFile("Assets/Many.cs", lineCount: 1), Is.EqualTo("Assets/Many.cs (500 lines)\n1: Value 1\n"));
-            var page = access.ReadFile("Assets/Many.cs", 2, 500);
-            Assert.That(page, Does.StartWith("Assets/Many.cs (500 lines)\n2: Value 2\n")
-                .And.EndWith("401: Value 401\n").And.Not.Contain("402: "));
-            Assert.That(access.ReadFile("Assets/Many.cs", int.MaxValue), Is.EqualTo("Assets/Many.cs (500 lines)\n"));
+
+            Assert.That(access.ReadFile(path), Does.StartWith("Assets/Many.cs (2100 lines)\n1: Value 1\n")
+                .And.EndWith("500: Value 500\nMore lines available. Continue from line 501."));
+            Assert.That(access.ReadFile(path, 2, int.MaxValue), Does.StartWith("Assets/Many.cs (2100 lines)\n2: Value 2\n")
+                .And.EndWith("2001: Value 2001\nMore lines available. Continue from line 2002."));
+            Assert.That(access.ReadFile(path, 2002), Does.StartWith("Assets/Many.cs (2100 lines)\n2002: Value 2002\n")
+                .And.EndWith("2100: Value 2100\n"));
+            Assert.That(access.ReadFile(path, int.MaxValue), Is.EqualTo("Assets/Many.cs (2100 lines)\n"));
         }
 
         [Test]
-        public void DistinguishesOversizedFilesFromNonTextFiles()
+        public void LargeTextCanBeReadInPagesAndSearchedPastTheFirstMegabyte()
         {
-            Write("Assets/Large.txt", new string('x', 1024 * 1024 + 1));
+            const string path = "Assets/Large.txt";
+            var longLine = new string('x', 3072);
+            Write(path, string.Join("\n", Enumerable.Repeat(longLine, 1024)) + "\nNeedle\n");
+
+            Assert.That(access.ReadFile(path, 1, 1), Is.EqualTo("Assets/Large.txt (1025 lines)\n1: " +
+                new string('x', 2000) + " … (line truncated)\nMore lines available. Continue from line 2."));
+            Assert.That(access.ReadFile(path, 1025), Is.EqualTo("Assets/Large.txt (1025 lines)\n1025: Needle\n"));
+            Assert.That(access.Search("Needle"), Is.EqualTo("Assets/Large.txt:1025: Needle\n"));
+        }
+
+        [Test]
+        public void CountsMixedLineEndingsAcrossBuffersAndSearchesPastTheDisplayedPrefix()
+        {
+            const string path = "Assets/Mixed.txt";
+            Write(path, new string('x', 4095) + "\r\n\r\nNeedle\rNext\n");
+
+            Assert.That(access.ReadFile(path, 2), Is.EqualTo("Assets/Mixed.txt (4 lines)\n2: \n3: Needle\n4: Next\n"));
+            Assert.That(access.Search("xxxxx", path), Is.EqualTo("Assets/Mixed.txt:1: " + new string('x', 200) + "\n"));
+
+            Write(path, new string('x', 4095) + "Needle\n");
+            Assert.That(access.Search("Needle", path), Is.EqualTo("Assets/Mixed.txt:1: " + new string('x', 200) + "\n"));
+        }
+
+        [Test]
+        public void ProbeRejectsNulBytesAndDecodingKeepsAsciiInLegacyText()
+        {
+            const string legacy = "Assets/Legacy.cs";
+            var bytes = new byte[] { 0xd6, 0xd0, 0xce, 0xc4, (byte)' ' };
+            File.WriteAllBytes(Path.Combine(root, legacy), bytes.Concat(Encoding.ASCII.GetBytes("class Foo {}")).ToArray());
             Write("Assets/Nul.txt", "secret\0value");
-            File.WriteAllBytes(Path.Combine(root, "Assets", "Invalid.txt"), new byte[] { 0xc3, 0x28 });
-            Assert.That(access.ReadFile("Assets/Large.txt"), Does.StartWith("Error:").And.Contain("1 MB"));
-            Assert.That(access.ReadFile("Assets/Invalid.txt"), Does.StartWith("Error:").And.Contain("not a text file"));
+
+            Assert.That(access.ReadFile(legacy), Does.Contain("class Foo {}"));
+            Assert.That(access.Search("class Foo", legacy), Does.StartWith("Assets/Legacy.cs:1: ").And.Contain("class Foo {}"));
             Assert.That(access.ReadFile("Assets/Nul.txt"), Does.StartWith("Error:").And.Contain("not a text file").And.Not.Contain("secret"));
+            Assert.That(access.Search("secret", "Assets/Nul.txt"), Does.StartWith("Error:").And.Not.Contain("secret"));
             Assert.That(access.Search("secret"), Is.EqualTo("No matches found."));
         }
 
         [Test]
-        public void CountsOperationsAndResultCharactersAcrossTools()
+        public void RepeatedCallsHaveNoSharedOperationOrCharacterLimit()
         {
-            Write("Assets/Example.cs", "Example");
-            for (var i = 0; i < 30; i++)
-                Assert.That(access.ListDirectory("Assets"), Does.Contain("Example.cs"));
-            Assert.That(access.ReadFile("Assets/Example.cs"), Is.EqualTo(ProjectSourceAccess.BudgetExhausted));
+            Write("Assets/Example.cs", string.Join("\n", Enumerable.Repeat(new string('x', 100), 200)));
+            for (var i = 0; i < 80; i++)
+                Assert.That(access.ReadFile("Assets/Example.cs"), Does.StartWith("Assets/Example.cs (200 lines)")
+                    .And.Contain("\n200: "));
+            Assert.That(access.Search("xxx"), Does.StartWith("Assets/Example.cs:1: "));
+            Assert.That(access.ListDirectory("Assets"), Is.EqualTo("Assets/Example.cs\n"));
+        }
 
-            access = new ProjectSourceAccess(root);
-            Write("Assets/LargeLine.cs", new string('x', 110000));
-            Assert.That(access.ReadFile("Assets/LargeLine.cs"), Does.StartWith("Assets/LargeLine.cs"));
-            Assert.That(access.ReadFile("Assets/LargeLine.cs"), Does.StartWith("Assets/LargeLine.cs"));
-            Assert.That(access.ReadFile("Assets/LargeLine.cs"), Is.EqualTo(ProjectSourceAccess.BudgetExhausted));
-            Assert.That(access.Search("Example"), Is.EqualTo(ProjectSourceAccess.BudgetExhausted));
+        [Test]
+        public void CancelsScanningALargeUnmatchedFile()
+        {
+            const string path = "Assets/Large.txt";
+            Write(path, string.Concat(Enumerable.Repeat("int count = 0;\n", 250000)));
+            using var cancellation = new CancellationTokenSource();
+            cancellation.CancelAfter(1);
+
+            Assert.Throws<OperationCanceledException>(() => access.Search("not present", path, cancellation.Token));
         }
 
         [Test]
@@ -246,7 +293,9 @@ namespace Tsui.ProfilerInsight.Tests.AI
                 Assert.That(JsonFields.ReadString(function["description"]), Does.Contain("Text files anywhere within the project root")
                     .And.Contain("project-relative").And.Contain("Assets/Scripts/Foo.cs"));
             Assert.That(JsonFields.ReadString(functions[0]["description"]), Does.Contain("If path is omitted, search Assets/, Packages/, " +
-                "ProjectSettings/, and Library/PackageCache/"));
+                "ProjectSettings/, and Library/PackageCache/").And.Contain("up to 100 matches"));
+            Assert.That(JsonFields.ReadString(functions[1]["description"]), Does.Contain("Defaults to 500 lines")
+                .And.Contain("up to 2000 lines").And.Contain("Use start_line"));
             Assert.That(JsonFields.ReadString(functions[2]["description"]), Does.Contain("If path is omitted, list the project root"));
             var listSchema = JsonFields.ReadObject(functions[2]["parameters"]);
             Assert.That(listSchema.ContainsKey("required"), Is.False);
@@ -254,9 +303,9 @@ namespace Tsui.ProfilerInsight.Tests.AI
             Assert.That(Execute("search_code", "{\"query\":\"val\\u0075e 201\"}"), Is.EqualTo("Assets/Example.cs:201: Value 201\n"));
             Assert.That(Execute("search_code", "{\"query\":\"201\",\"path\":\"Packages\"}"), Is.EqualTo("No matches found."));
             Assert.That(Execute("read_file", "{\"path\":\"Assets/Example.cs\"}"), Does.Contain("1: Value 1\n")
-                .And.EndWith("200: Value 200\n"));
+                .And.EndWith("201: Value 201\n"));
             Assert.That(Execute("read_file", "{\"path\":\"Assets/Example.cs\",\"start_line\":2,\"line_count\":1}"),
-                Is.EqualTo("Assets/Example.cs (201 lines)\n2: Value 2\n"));
+                Is.EqualTo("Assets/Example.cs (201 lines)\n2: Value 2\nMore lines available. Continue from line 3."));
             Assert.That(Execute("list_directory", "{\"path\":\"Assets\"}"), Is.EqualTo("Assets/Example.cs\n"));
         }
 
@@ -284,9 +333,9 @@ namespace Tsui.ProfilerInsight.Tests.AI
         [Test]
         public void NullReadBoundsUseTheDefaultStartAndCount()
         {
-            Write("Assets/Example.cs", string.Join("\n", Enumerable.Range(1, 201).Select(line => $"Value {line}")));
+            Write("Assets/Example.cs", string.Join("\n", Enumerable.Range(1, 501).Select(line => $"Value {line}")));
             Assert.That(Execute("read_file", "{\"path\":\"Assets/Example.cs\",\"start_line\":null,\"line_count\":null}"),
-                Does.Contain("1: Value 1\n").And.EndWith("200: Value 200\n"));
+                Does.Contain("1: Value 1\n").And.EndWith("500: Value 500\nMore lines available. Continue from line 501."));
         }
 
         [TestCase("unknown", "{}")]
@@ -364,10 +413,9 @@ namespace Tsui.ProfilerInsight.Tests.AI
         }
 
         [Test]
-        public void ExcerptIgnoresDeclarationsInPackageCacheAndSkippedPaths()
+        public void ExcerptIgnoresDeclarationsInPackageCacheAndDotDirectories()
         {
             Write("Library/PackageCache/com.example/Other.cs", "class Foo { }");
-            Write("Packages/Samples~/Other.cs", "class Foo { }");
             Write("Assets/.hidden/Foo.cs", "class Foo { }");
             Assert.That(Build("Foo.Update()"), Is.Empty);
         }
@@ -439,7 +487,7 @@ namespace Tsui.ProfilerInsight.Tests.AI
         }
 
         [Test]
-        public void BoundsMethodsAndTotalExcerptSizeWithoutSpendingToolBudget()
+        public void BoundsMethodsAndTotalExcerptSize()
         {
             Write("Assets/Foo.cs", "class Foo\n{\nvoid Update()\n{\n" +
                 string.Join("\n", Enumerable.Repeat("Work();", 160)) + "\n}\n}\n" +
@@ -448,15 +496,12 @@ namespace Tsui.ProfilerInsight.Tests.AI
                 .And.EndWith("152: Work();\n"));
 
             Write("Assets/Foo.cs", "class Foo\n" + new string('x', 45000));
-            for (var i = 0; i < 30; i++)
-                Assert.That(access.ListDirectory("Assets"), Does.Contain("Foo.cs"));
 
             var excerpt = Build("Foo.Update()");
             Assert.That(SourceExcerpts.MaxLength, Is.EqualTo(40000));
             Assert.That(excerpt.Length, Is.EqualTo(SourceExcerpts.MaxLength));
             Assert.That(excerpt, Does.StartWith("--- Assets/Foo.cs (lines 1-2)"));
             Assert.That(excerpt, Does.EndWith("Source excerpts truncated.\n"));
-            Assert.That(access.ReadFile("Assets/Foo.cs"), Is.EqualTo(ProjectSourceAccess.BudgetExhausted));
         }
 
         [Test]
@@ -529,7 +574,7 @@ namespace Tsui.ProfilerInsight.Tests.AI
         }
 
         [Test]
-        public void InvalidUtf8HotspotDoesNotPreventAnalysis()
+        public void InvalidUtf8HotspotStillProducesAnExcerpt()
         {
             File.WriteAllBytes(Path.Combine(root, "Assets", "Foo.cs"), new byte[] { 0xc3, 0x28 });
             var frame = new FrameAnalysis { TopMarkers = new[] { new MarkerDelta { Name = "Foo.Update()" } } };
@@ -550,7 +595,7 @@ namespace Tsui.ProfilerInsight.Tests.AI
             AIAnalysisServiceTests.PumpUntil(() => !service.IsRunning, service.ProcessCallbacks);
             Assert.That(error, Is.Null);
             Assert.That(report.UsedSource, Is.True);
-            Assert.That(received.Prompt, Does.Contain("Source excerpts:\nNo hotspot source excerpts are available"));
+            Assert.That(received.Prompt, Does.Contain("Source excerpts:\n--- Assets/Foo.cs (lines 1-1, whole file)"));
         }
 
         private string Execute(string tool, string json) => SourceTools.Execute(access, tool, json, CancellationToken.None);

@@ -21,8 +21,8 @@ namespace Tsui.ProfilerInsight.AI
             "Use project-relative paths, for example Assets/Scripts/Foo.cs.";
 
         public static readonly string OpenAIToolsJson = "[" +
-            Definition(SearchCode, "Find literal text in files. If path is omitted, search Assets/, Packages/, ProjectSettings/, and Library/PackageCache/.", SearchSchema) + "," +
-            Definition(ReadFile, "Read numbered lines from a project-relative text file. Defaults to 200 lines starting at line 1.", ReadSchema) + "," +
+            Definition(SearchCode, FormattableString.Invariant($"Find literal text in files. If path is omitted, search Assets/, Packages/, ProjectSettings/, and Library/PackageCache/. Returns up to {ProjectSourceAccess.MaxSearchMatches} matches."), SearchSchema) + "," +
+            Definition(ReadFile, FormattableString.Invariant($"Read numbered lines from a project-relative text file. Defaults to {ProjectSourceAccess.DefaultReadLines} lines starting at line 1. Returns up to {ProjectSourceAccess.MaxReadLines} lines per call. Use start_line to continue on the next page."), ReadSchema) + "," +
             Definition(ListDirectory, "List visible entries in a project-relative directory. If path is omitted, list the project root.", ListSchema) + "]";
 
         public static string Execute(ProjectSourceAccess access, string toolName, string argumentsJson, CancellationToken cancellation)
@@ -42,7 +42,7 @@ namespace Tsui.ProfilerInsight.AI
                 {
                     SearchCode => access.Search(Text(fields, "query"), Text(fields, "path", optional: true), cancellation),
                     ReadFile => access.ReadFile(Text(fields, "path"), Integer(fields, "start_line", 1),
-                        Integer(fields, "line_count", 200), cancellation),
+                        Integer(fields, "line_count", ProjectSourceAccess.DefaultReadLines), cancellation),
                     _ => access.ListDirectory(Text(fields, "path", optional: true), cancellation)
                 };
             }

@@ -257,36 +257,94 @@ namespace Tsui.ProfilerInsight.Tests.AI
         }
 
         [Test]
-        public void RequestTwelveDisablesToolsAndRejectsFurtherCalls()
+        public void ToolRoundsContinuePastTwentyWhileThereIsTime()
         {
             using var project = new SourceProject();
-            var response = ToolCompletion(ReadCall());
-            var http = new FakeHttpTransport { Respond = () => response };
+            var elapsed = TimeSpan.Zero;
+            var http = new FakeHttpTransport();
+            http.Respond = () =>
+            {
+                elapsed += TimeSpan.FromSeconds(1);
+                return http.Requests.Count <= 25 ? ToolCompletion(ReadCall()) : Report();
+            };
+            var request = new AIAnalysisRequest("JSON please", null, null, TimeSpan.FromMinutes(5), project.Access);
 
-            var error = Assert.Throws<AIProviderException>(() => RequestWithSource(http, project));
-            Assert.That(error.Message, Is.EqualTo("OpenAI Compatible API did not produce a report after reading source."));
-            Assert.That(http.Requests, Has.Count.EqualTo(12));
-            Assert.That(http.Requests.Take(11).All(request => !JsonFields.ReadObject(request.Body).ContainsKey("tool_choice")),
-                Is.True);
-            var last = JsonFields.ReadObject(http.Requests[11].Body);
+            Assert.That(Create(http, sourceTimestamp: () => elapsed).Request(request, CancellationToken.None),
+                Is.EqualTo(AnalysisTestData.ValidReport));
+            Assert.That(http.Requests, Has.Count.EqualTo(26));
+            Assert.That(http.Requests.All(round => !JsonFields.ReadObject(round.Body).ContainsKey("tool_choice")), Is.True);
+        }
+
+        [TestCase(false)]
+        [TestCase(true)]
+        public void RemainingTimeDisablesToolsAndRequiresAReport(bool callsAgain)
+        {
+            using var project = new SourceProject();
+            var elapsed = TimeSpan.Zero;
+            var http = new FakeHttpTransport();
+            http.Respond = () =>
+            {
+                if (http.Requests.Count == 1)
+                {
+                    elapsed = TimeSpan.FromSeconds(61);
+                    return ToolCompletion(ReadCall());
+                }
+                return callsAgain ? ToolCompletion(ReadCall()) : Report();
+            };
+            var request = new AIAnalysisRequest("JSON please", null, null, TimeSpan.FromSeconds(120), project.Access);
+            var provider = Create(http, sourceTimestamp: () => elapsed);
+
+            if (callsAgain)
+            {
+                var error = Assert.Throws<AIProviderException>(() => provider.Request(request, CancellationToken.None));
+                Assert.That(error.Message, Is.EqualTo("OpenAI Compatible API did not produce a report after reading source."));
+            }
+            else
+            {
+                Assert.That(provider.Request(request, CancellationToken.None), Is.EqualTo(AnalysisTestData.ValidReport));
+            }
+
+            Assert.That(http.Requests, Has.Count.EqualTo(2));
+            Assert.That(JsonFields.ReadObject(http.Requests[0].Body).ContainsKey("tool_choice"), Is.False);
+            var last = JsonFields.ReadObject(http.Requests[1].Body);
             Assert.That(last["tool_choice"], Is.EqualTo("\"none\""));
             Assert.That(last["tools"], Is.EqualTo(SourceTools.OpenAIToolsJson));
+            Assert.That(http.Requests[1].Timeout, Is.EqualTo(TimeSpan.FromSeconds(59)));
         }
 
         [Test]
-        public void ExhaustedBudgetForcesTheNextRequestToProduceTheReport()
+        public void ReportOnlyRoundRetriesResponseFormatRejectionOnce()
         {
             using var project = new SourceProject();
-            for (var index = 0; index < 30; index++)
-                project.Access.ListDirectory("Assets");
-            var http = WithResponses(ToolCompletion(ReadCall()), Report());
+            var elapsed = TimeSpan.Zero;
+            var http = new FakeHttpTransport();
+            http.Respond = () =>
+            {
+                if (http.Requests.Count == 1)
+                {
+                    elapsed = TimeSpan.FromSeconds(61);
+                    return ToolCompletion(ReadCall());
+                }
+                return new HttpResult(400, "unsupported response_format");
+            };
+            var request = new AIAnalysisRequest("JSON please", null, null, TimeSpan.FromSeconds(120), project.Access);
 
-            Assert.That(RequestWithSource(http, project), Is.EqualTo(AnalysisTestData.ValidReport));
-            Assert.That(http.Requests, Has.Count.EqualTo(2));
-            var next = JsonFields.ReadObject(http.Requests[1].Body);
-            Assert.That(next["tool_choice"], Is.EqualTo("\"none\""));
-            Assert.That(next["tools"], Is.EqualTo(SourceTools.OpenAIToolsJson));
-            AssertToolMessage(Messages(http, 1)[3], "read-id", ProjectSourceAccess.BudgetExhausted);
+            var error = Assert.Throws<AIProviderException>(() =>
+                Create(http, sourceTimestamp: () => elapsed).Request(request, CancellationToken.None));
+            Assert.That(error.Message, Does.Contain("HTTP 400"));
+            Assert.That(http.Requests, Has.Count.EqualTo(3));
+            var initial = JsonFields.ReadObject(http.Requests[1].Body);
+            Assert.That(initial["tool_choice"], Is.EqualTo("\"none\""));
+            Assert.That(initial.Remove("response_format"), Is.True);
+            Assert.That(JsonFields.ReadObject(http.Requests[2].Body), Is.EqualTo(initial));
+        }
+
+        [TestCase(400, 100)]
+        [TestCase(180, 60)]
+        [TestCase(20, 10)]
+        public void ReserveUsesAQuarterOfTheTimeoutWithAFloorAndAHalfTimeCap(int timeout, int expected)
+        {
+            Assert.That(OpenAICompatibleProvider.ReportReserve(TimeSpan.FromSeconds(timeout)), Is.EqualTo(TimeSpan.FromSeconds(expected)));
         }
 
         [Test]
@@ -355,21 +413,57 @@ namespace Tsui.ProfilerInsight.Tests.AI
         public void ToolRoundsShareOneTimeout()
         {
             using var project = new SourceProject();
-            var response = ToolCompletion(ReadCall());
-            var timeout = TimeSpan.FromSeconds(1);
+            var elapsed = TimeSpan.Zero;
+            var timeout = TimeSpan.FromSeconds(100);
             var http = new FakeHttpTransport();
             http.Respond = () =>
             {
-                if (http.Requests.Count == 2)
-                    Thread.Sleep(http.Requests[1].Timeout + TimeSpan.FromMilliseconds(20));
-                return response;
+                elapsed = http.Requests.Count == 1 ? TimeSpan.FromSeconds(10) : timeout;
+                return http.Requests.Count == 1 ? ToolCompletion(ReadCall()) : Report();
             };
             var request = new AIAnalysisRequest("JSON please", null, null, timeout, project.Access);
 
-            var error = Assert.Throws<AIProviderException>(() => Create(http).Request(request, CancellationToken.None));
-            Assert.That(error.Message, Does.Contain("timed out"));
+            var error = Assert.Throws<AIProviderException>(() =>
+                Create(http, sourceTimestamp: () => elapsed).Request(request, CancellationToken.None));
+            Assert.That(error.Message, Is.EqualTo("OpenAI Compatible API request timed out."));
             Assert.That(http.Requests, Has.Count.EqualTo(2));
-            Assert.That(http.Requests[1].Timeout, Is.LessThan(http.Requests[0].Timeout));
+            Assert.That(http.Requests[1].Timeout, Is.EqualTo(TimeSpan.FromSeconds(90)));
+        }
+
+        [TestCase(false)]
+        [TestCase(true)]
+        public void ToolExecutionDistinguishesDeadlineFromUserCancellation(bool userCancels)
+        {
+            using var project = new SourceProject();
+            using var cancellation = new CancellationTokenSource();
+            var elapsed = TimeSpan.Zero;
+            var http = WithResponses(ToolCompletion(ReadCall()));
+            var request = new AIAnalysisRequest("JSON please", null, null, Timeout, project.Access);
+            var provider = Create(http, sourceTimestamp: () => elapsed, executeSourceTool: (source, name, arguments, token) =>
+            {
+                Assert.That(token.CanBeCanceled, Is.True);
+                Assert.That(token, Is.Not.EqualTo(cancellation.Token));
+                if (userCancels)
+                    cancellation.Cancel();
+                else
+                    elapsed = Timeout;
+
+                return SourceTools.Execute(source, name, arguments, token);
+            });
+
+            if (userCancels)
+            {
+                var error = Assert.Throws<OperationCanceledException>(() => provider.Request(request, cancellation.Token));
+                Assert.That(error.Message, Is.EqualTo("OpenAI Compatible API request was cancelled."));
+                Assert.That(error.CancellationToken, Is.EqualTo(cancellation.Token));
+            }
+            else
+            {
+                var error = Assert.Throws<AIProviderException>(() => provider.Request(request, cancellation.Token));
+                Assert.That(error.Message, Is.EqualTo("OpenAI Compatible API request timed out."));
+            }
+
+            Assert.That(http.Requests, Has.Count.EqualTo(1));
         }
 
         [Test]
@@ -496,9 +590,11 @@ namespace Tsui.ProfilerInsight.Tests.AI
         }
 
         private static OpenAICompatibleProvider Create(IHttpTransport http, string url = "https://example.invalid/v1",
-            string model = "test-model", string key = FakeKey)
+            string model = "test-model", string key = FakeKey, Func<TimeSpan> sourceTimestamp = null,
+            Func<ProjectSourceAccess, string, string, CancellationToken, string> executeSourceTool = null)
         {
-            return new OpenAICompatibleProvider(AIChannel.OpenAICompatible, http, url, model, new ResolvedApiKey(key));
+            return new OpenAICompatibleProvider(AIChannel.OpenAICompatible, http, url, model, new ResolvedApiKey(key),
+                sourceTimestamp, executeSourceTool);
         }
 
         private static void AssertSafeError(OpenAICompatibleProvider provider, string expected)

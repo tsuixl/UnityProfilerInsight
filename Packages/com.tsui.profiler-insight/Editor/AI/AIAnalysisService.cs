@@ -128,7 +128,7 @@ namespace Tsui.ProfilerInsight.AI
                     });
                     var access = string.IsNullOrWhiteSpace(root) ? null : new ProjectSourceAccess(root);
                     var excerpts = access == null ? null : SourceExcerpts.Build(frame, access, source.Token);
-                    var prompt = AnalysisPrompt.Build(segmentFrames, frame, options.Language, access != null, excerpts);
+                    var prompt = AnalysisPrompt.Build(segmentFrames, frame, options.Language, access != null, excerpts, options.Timeout);
                     var request = new AIAnalysisRequest(prompt, model, effort, options.Timeout, access);
                     var output = provider.Request(request, source.Token);
                     report = AnalysisReportParser.Parse(output, access != null);

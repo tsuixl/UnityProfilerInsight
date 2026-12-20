@@ -11,36 +11,31 @@ namespace Tsui.ProfilerInsight.AI
 {
     internal sealed class ProjectSourceAccess
     {
-        public const string BudgetExhausted = "Error: source access budget exhausted. Write the final report now.";
-        private const int MaxOperations = 30;
-        private const int MaxReturnedCharacters = 300000;
-        private const int MaxScannedFiles = 20000;
-        private const int MaxFileBytes = 1024 * 1024;
-        private const int MaxSearchMatches = 50;
-        private const int MaxDirectoryEntries = 200;
+        internal const int DefaultReadLines = 500;
+        internal const int MaxReadLines = 2000;
+        internal const int MaxSearchMatches = 100;
+        private const int MaxReadLineLength = 2000;
+        private const int MaxSearchLineLength = 200;
+        private const int MaxDirectoryEntries = 1000;
+        private const int TextProbeBytes = 8192;
         private const string InvalidPath = "Error: specify a visible path within the project root.";
-        private const string NonTextFile = "Error: the source file is not a text file (expected UTF-8 without NUL characters).";
+        private const string NonTextFile = "Error: the source file is not a text file (NUL byte in the file header).";
         private const string PackageCachePath = "Library/PackageCache";
-        private static readonly Encoding Utf8 = new UTF8Encoding(false, true);
+        private static readonly Encoding Utf8 = new UTF8Encoding(false);
         private static readonly string[] DefaultSearchPaths = { "Assets", "Packages", "ProjectSettings", PackageCachePath };
         private static readonly string[] ProjectScriptPaths = { "Assets", "Packages" };
         private static readonly string[] PackageScriptPaths = { PackageCachePath };
         private static readonly HashSet<string> SkippedSearchExtensions = new HashSet<string>(StringComparer.OrdinalIgnoreCase)
         {
-            ".meta", ".png", ".jpg", ".jpeg", ".tga", ".psd", ".exr", ".hdr", ".gif", ".bmp", ".tif", ".tiff",
+            ".png", ".jpg", ".jpeg", ".tga", ".psd", ".exr", ".hdr", ".gif", ".bmp", ".tif", ".tiff",
             ".fbx", ".obj", ".blend", ".dll", ".so", ".dylib", ".exe", ".pdb", ".mdb", ".a", ".lib", ".bundle",
             ".mp3", ".wav", ".ogg", ".aiff", ".mp4", ".mov", ".webm", ".ttf", ".otf", ".zip", ".7z", ".gz",
-            ".unitypackage", ".bytes", ".bin", ".raw", ".data", ".snap", ".pinsight",
-            ".asset", ".prefab", ".unity", ".mat", ".anim", ".controller", ".lighting", ".cubemap",
-            ".renderTexture", ".physicMaterial"
+            ".unitypackage", ".bytes", ".bin", ".raw", ".data", ".snap", ".pinsight"
         };
         private static readonly StringComparison PathComparison = Path.DirectorySeparatorChar == '\\'
             ? StringComparison.OrdinalIgnoreCase : StringComparison.Ordinal;
 
         private readonly string rootPrefix;
-        private readonly object budgetLock = new object();
-        private int operations;
-        private int returnedCharacters;
 
         public ProjectSourceAccess(string projectRoot)
         {
@@ -80,33 +75,38 @@ namespace Tsui.ProfilerInsight.AI
 
                 var result = new StringBuilder();
                 var matches = 0;
-                var scanned = 0;
                 foreach (var file in files)
                 {
-                    if (scanned++ >= MaxScannedFiles)
-                        return result.Append("Search stopped at the 20,000-file scan limit.").ToString();
-
-                    if (!TryReadLines(file, cancellation, out var lines, out var error))
+                    try
                     {
-                        if (path != null && directory == null)
-                            return error;
-                        continue;
-                    }
-
-                    var relative = RelativePath(file);
-                    for (var index = 0; index < lines.Count; index++)
-                    {
-                        cancellation.ThrowIfCancellationRequested();
-                        if (lines[index].IndexOf(query, StringComparison.OrdinalIgnoreCase) < 0)
+                        using var reader = OpenText(file, cancellation, out var error);
+                        if (reader == null)
+                        {
+                            if (path != null && directory == null)
+                                return error;
                             continue;
-                        if (matches++ >= MaxSearchMatches)
-                            return result.Append("More matches omitted.").ToString();
-                        var line = lines[index].Trim();
-                        var length = Math.Min(200, line.Length);
-                        if (length < line.Length && char.IsHighSurrogate(line[length - 1]))
-                            length--;
-                        result.Append(relative).Append(':').Append((index + 1).ToString(CultureInfo.InvariantCulture))
-                            .Append(": ").Append(line, 0, length).Append('\n');
+                        }
+
+                        var relative = RelativePath(file);
+                        long lineNumber = 0;
+                        string line;
+                        while ((line = reader.ReadLine()) != null)
+                        {
+                            lineNumber++;
+                            if (line.IndexOf(query, StringComparison.OrdinalIgnoreCase) < 0)
+                                continue;
+                            if (matches++ >= MaxSearchMatches)
+                                return result.Append("More matches available. Narrow the path or use a more specific query.").ToString();
+                            line = line.Trim();
+                            result.Append(relative).Append(':').Append(lineNumber.ToString(CultureInfo.InvariantCulture))
+                                .Append(": ");
+                            AppendLineText(result, line, MaxSearchLineLength);
+                            result.Append('\n');
+                        }
+                    }
+                    catch (Exception error) when (IsFileError(error) && (path == null || directory != null))
+                    {
+                        continue;
                     }
                 }
 
@@ -114,7 +114,7 @@ namespace Tsui.ProfilerInsight.AI
             }, cancellation);
         }
 
-        public string ReadFile(string path, int startLine = 1, int lineCount = 200,
+        public string ReadFile(string path, int startLine = 1, int lineCount = DefaultReadLines,
             CancellationToken cancellation = default)
         {
             return Execute(() =>
@@ -123,15 +123,30 @@ namespace Tsui.ProfilerInsight.AI
                     return "Error: start_line and line_count must be positive.";
                 if (!(Resolve(path, cancellation) is FileInfo file))
                     return InvalidPath;
-                if (!TryReadLines(file, cancellation, out var lines, out var error))
+                using var reader = OpenText(file, cancellation, out var error);
+                if (reader == null)
                     return error;
 
-                var result = new StringBuilder().Append(RelativePath(file)).Append(" (")
-                    .Append(lines.Count.ToString(CultureInfo.InvariantCulture)).Append(" lines)\n");
-                var first = startLine - 1;
-                if (first < lines.Count)
-                    AppendLines(result, lines, first, Math.Min(400, Math.Min(lineCount, lines.Count - first)), cancellation);
-                return result.ToString();
+                var page = new StringBuilder();
+                var endLine = (long)startLine + Math.Min(lineCount, MaxReadLines) - 1;
+                long lineNumber = 0;
+                while (true)
+                {
+                    var isPageLine = lineNumber >= startLine - 1L && lineNumber < endLine;
+                    var line = reader.ReadLine(isPageLine ? MaxReadLineLength + 1 : 0);
+                    if (line == null)
+                        break;
+                    lineNumber++;
+                    if (!isPageLine)
+                        continue;
+                    page.Append(lineNumber.ToString(CultureInfo.InvariantCulture)).Append(": ");
+                    AppendLineText(page, line, MaxReadLineLength, " … (line truncated)");
+                    page.Append('\n');
+                }
+
+                if (lineNumber > endLine)
+                    page.Append(FormattableString.Invariant($"More lines available. Continue from line {endLine + 1}."));
+                return FormattableString.Invariant($"{RelativePath(file)} ({lineNumber} lines)\n") + page;
             }, cancellation);
         }
 
@@ -160,7 +175,7 @@ namespace Tsui.ProfilerInsight.AI
         internal IEnumerable<FileSystemInfo> EnumerateScripts(bool packageCache, CancellationToken cancellation)
         {
             return WalkPaths(packageCache ? PackageScriptPaths : ProjectScriptPaths, cancellation)
-                .Where(file => file.Extension.Equals(".cs", StringComparison.OrdinalIgnoreCase)).Take(MaxScannedFiles);
+                .Where(file => file.Extension.Equals(".cs", StringComparison.OrdinalIgnoreCase));
         }
 
         private IEnumerable<FileSystemInfo> WalkPaths(IEnumerable<string> paths, CancellationToken cancellation)
@@ -186,70 +201,124 @@ namespace Tsui.ProfilerInsight.AI
         internal string RelativePath(FileSystemInfo entry) =>
             entry.FullName.Substring(rootPrefix.Length).Replace(Path.DirectorySeparatorChar, '/');
 
-        internal static bool TryReadLines(FileSystemInfo entry, CancellationToken cancellation,
-            out List<string> lines, out string error)
+        internal static SourceTextReader OpenText(FileSystemInfo entry, CancellationToken cancellation, out string error)
         {
             cancellation.ThrowIfCancellationRequested();
-            lines = null;
             error = "Error: could not read the source file.";
+            FileStream stream = null;
             try
             {
-                // 读取前重新检查文件属性，且即使文件在读取中增长也保持字节上限。
                 entry.Refresh();
                 if (!IsVisible(entry))
-                    return false;
+                    return null;
 
-                using var stream = File.OpenRead(entry.FullName);
-                var length = stream.Length;
-                if (length > MaxFileBytes)
-                {
-                    error = "Error: source files larger than 1 MB cannot be read.";
-                    return false;
-                }
-
-                var bytes = new byte[(int)length];
+                stream = File.OpenRead(entry.FullName);
+                var bytes = new byte[TextProbeBytes];
                 var offset = 0;
                 while (offset < bytes.Length)
                 {
                     cancellation.ThrowIfCancellationRequested();
-                    var read = stream.Read(bytes, offset, Math.Min(8192, bytes.Length - offset));
+                    var read = stream.Read(bytes, offset, bytes.Length - offset);
                     if (read == 0)
                         break;
                     offset += read;
                 }
-                if (stream.ReadByte() != -1)
-                {
-                    error = "Error: the source file grew while being read.";
-                    return false;
-                }
 
-                var bom = offset >= 3 && bytes[0] == 0xef && bytes[1] == 0xbb && bytes[2] == 0xbf ? 3 : 0;
-                var text = Utf8.GetString(bytes, bom, offset - bom);
-                if (text.IndexOf('\0') >= 0)
+                var bomLength = offset >= 3 && bytes[0] == 0xef && bytes[1] == 0xbb && bytes[2] == 0xbf ? 3 : 0;
+                if (Array.IndexOf(bytes, (byte)0, 0, offset) >= 0)
                 {
                     error = NonTextFile;
-                    return false;
+                    return null;
                 }
-                using var reader = new StringReader(text);
-                lines = new List<string>();
-                string line;
-                while ((line = reader.ReadLine()) != null)
-                {
-                    cancellation.ThrowIfCancellationRequested();
-                    lines.Add(line);
-                }
+
+                stream.Position = bomLength;
+                var reader = new SourceTextReader(stream, cancellation);
+                stream = null;
                 error = null;
-                return true;
-            }
-            catch (DecoderFallbackException)
-            {
-                error = NonTextFile;
-                return false;
+                return reader;
             }
             catch (Exception failure) when (IsFileError(failure))
             {
-                return false;
+                return null;
             }
+            finally
+            {
+                stream?.Dispose();
+            }
+        }
+
+        internal sealed class SourceTextReader : IDisposable
+        {
+            private readonly StreamReader reader;
+            private readonly CancellationToken cancellation;
+            private readonly char[] buffer = new char[4096];
+            private int offset;
+            private int count;
+            private bool skipLineFeed;
+
+            public SourceTextReader(Stream stream, CancellationToken cancellation)
+            {
+                reader = new StreamReader(stream, Utf8, detectEncodingFromByteOrderMarks: false);
+                this.cancellation = cancellation;
+            }
+
+            public string ReadLine(int maxLength = int.MaxValue)
+            {
+                cancellation.ThrowIfCancellationRequested();
+                StringBuilder line = null;
+                var hasText = false;
+                while (offset < count || FillBuffer())
+                {
+                    if (skipLineFeed)
+                    {
+                        skipLineFeed = false;
+                        if (buffer[offset] == '\n')
+                        {
+                            offset++;
+                            continue;
+                        }
+                    }
+
+                    var start = offset;
+                    while (offset < count && buffer[offset] != '\r' && buffer[offset] != '\n')
+                        offset++;
+
+                    var length = Math.Min(offset - start, maxLength - (line?.Length ?? 0));
+                    if (offset < count)
+                    {
+                        skipLineFeed = buffer[offset++] == '\r';
+                        return line == null ? new string(buffer, start, length) : line.Append(buffer, start, length).ToString();
+                    }
+
+                    hasText = true;
+                    if (length == 0)
+                        continue;
+                    line ??= new StringBuilder();
+                    line.Append(buffer, start, length);
+                }
+
+                return hasText ? line?.ToString() ?? string.Empty : null;
+            }
+
+            private bool FillBuffer()
+            {
+                cancellation.ThrowIfCancellationRequested();
+                offset = 0;
+                count = reader.Read(buffer, 0, buffer.Length);
+                return count != 0;
+            }
+
+            public void Dispose() => reader.Dispose();
+        }
+
+        private static void AppendLineText(StringBuilder result, string line, int maxLength, string truncation = "")
+        {
+            var length = Math.Min(line.Length, maxLength);
+            if (length < line.Length && char.IsHighSurrogate(line[length - 1]))
+                length--;
+            result.Append(line, 0, length);
+            if (length < line.Length)
+                result.Append(truncation);
         }
 
         internal static void AppendLines(StringBuilder result, IReadOnlyList<string> lines, int start, int count,
@@ -268,32 +337,19 @@ namespace Tsui.ProfilerInsight.AI
 
         private string Execute(Func<string> operation, CancellationToken cancellation)
         {
-            lock (budgetLock)
+            cancellation.ThrowIfCancellationRequested();
+            string result;
+            try
             {
-                cancellation.ThrowIfCancellationRequested();
-                if (operations >= MaxOperations || returnedCharacters >= MaxReturnedCharacters)
-                    return BudgetExhausted;
-                operations++;
-
-                string result;
-                try
-                {
-                    result = operation();
-                }
-                catch (Exception error) when (IsFileError(error))
-                {
-                    result = "Error: the source path could not be accessed.";
-                }
-
-                cancellation.ThrowIfCancellationRequested();
-                if (result.Length > MaxReturnedCharacters - returnedCharacters)
-                {
-                    returnedCharacters = MaxReturnedCharacters;
-                    return BudgetExhausted;
-                }
-                returnedCharacters += result.Length;
-                return result;
+                result = operation();
             }
+            catch (Exception error) when (IsFileError(error))
+            {
+                result = "Error: the source path could not be accessed.";
+            }
+
+            cancellation.ThrowIfCancellationRequested();
+            return result;
         }
 
         private FileSystemInfo Resolve(string path, CancellationToken cancellation)
@@ -357,6 +413,7 @@ namespace Tsui.ProfilerInsight.AI
         {
             try
             {
+                // 点文件和点目录可能含凭据，读取结果会发送给模型服务商。
                 return !entry.Name.StartsWith(".", StringComparison.Ordinal) && IsValidSegment(entry.Name) &&
                     (entry.Attributes & FileAttributes.ReparsePoint) == 0;
             }
@@ -385,8 +442,7 @@ namespace Tsui.ProfilerInsight.AI
                 cancellation.ThrowIfCancellationRequested();
                 var directory = pending.Dequeue();
                 directory.Refresh();
-                if (!directory.Exists || (directory.Attributes & FileAttributes.ReparsePoint) != 0 ||
-                    directory.Name.EndsWith("~", StringComparison.Ordinal))
+                if (!directory.Exists || (directory.Attributes & FileAttributes.ReparsePoint) != 0)
                     continue;
 
                 using var entries = VisibleEntries(directory, cancellation).GetEnumerator();
