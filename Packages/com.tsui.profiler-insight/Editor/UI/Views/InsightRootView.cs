@@ -74,7 +74,7 @@ namespace Tsui.ProfilerInsight.UI.Views
             CaptureDetail.GoToFrameRequested += index => GoToFrameRequested?.Invoke(index);
 
             captureList = new CaptureListView(Element.Q<MultiColumnListView>("capture-list"), data.Records, ExportJson,
-                data.GetAnalysisStatus);
+                DeleteRecord, data.GetAnalysisStatus);
             captureList.SelectionChanged += BindCapture;
             captureList.SelectFirst();
             BindCapture(captureList.SelectedRecord);
@@ -84,7 +84,11 @@ namespace Tsui.ProfilerInsight.UI.Views
 
         public VisualElement Element { get; }
         internal FrameDetailView CaptureDetail { get; }
+        internal CaptureListView CaptureList => captureList;
         public event Action<long> GoToFrameRequested;
+
+        internal Func<CaptureRecord, bool> ConfirmDelete { get; set; } = _ => EditorUtility.DisplayDialog("Delete Record",
+            "This record has an AI report. Delete the record and its report?", "Delete", "Cancel");
 
         public void Dispose()
         {
@@ -184,6 +188,13 @@ namespace Tsui.ProfilerInsight.UI.Views
                 if (selected)
                     sessionMenu.text = name;
             }
+        }
+
+        private void DeleteRecord(CaptureRecord record)
+        {
+            if (record.HasAIReport && !ConfirmDelete(record))
+                return;
+            data.DeleteRecord(record);
         }
 
         private void ExportJson(CaptureRecord record)

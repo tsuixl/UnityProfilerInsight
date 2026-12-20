@@ -3,6 +3,7 @@ using System.Collections.Generic;
 using System.Globalization;
 using System.Linq;
 using Tsui.ProfilerInsight.Models;
+using UnityEngine;
 using UnityEngine.UIElements;
 
 namespace Tsui.ProfilerInsight.UI.Views
@@ -12,11 +13,15 @@ namespace Tsui.ProfilerInsight.UI.Views
         private readonly MultiColumnListView list;
         private readonly List<CaptureRecord> rows;
         private readonly Func<CaptureRecord, AIAnalysisStatus> analysisStatus;
+        private readonly Action<CaptureRecord> exportJson;
+        private readonly Action<CaptureRecord> delete;
 
         public CaptureListView(MultiColumnListView list, IReadOnlyList<CaptureRecord> records, Action<CaptureRecord> exportJson,
-            Func<CaptureRecord, AIAnalysisStatus> analysisStatus)
+            Action<CaptureRecord> delete, Func<CaptureRecord, AIAnalysisStatus> analysisStatus)
         {
             this.list = list;
+            this.exportJson = exportJson;
+            this.delete = delete;
             this.analysisStatus = analysisStatus;
             rows = records.ToList();
             BindCell("time", record => FormatTime(record.TimeSeconds), true);
@@ -34,11 +39,28 @@ namespace Tsui.ProfilerInsight.UI.Views
                 {
                     if (element.userData is CaptureRecord record)
                     {
-                        evt.menu.AppendAction("Export as JSON...", _ => exportJson(record));
+                        PopulateMenu(evt.menu, record);
                         break;
                     }
                 }
             }));
+            list.RegisterCallback<KeyDownEvent>(OnKeyDown);
+        }
+
+        internal void PopulateMenu(DropdownMenu menu, CaptureRecord record)
+        {
+            menu.AppendAction("Export as JSON...", _ => exportJson(record));
+            menu.AppendSeparator();
+            menu.AppendAction("Delete", _ => delete(record));
+        }
+
+        internal void OnKeyDown(KeyDownEvent evt)
+        {
+            var record = SelectedRecord;
+            if (evt.keyCode != KeyCode.Delete || record == null)
+                return;
+            delete(record);
+            evt.StopPropagation();
         }
 
         public CaptureRecord SelectedRecord => list.selectedItem as CaptureRecord;
@@ -54,9 +76,13 @@ namespace Tsui.ProfilerInsight.UI.Views
         {
             var selected = SelectedRecord;
             var selectFirst = rows.Count == 0 || selected != null;
+            var selectedIndex = selected == null ? -1 : rows.IndexOf(selected);
+            // 切换会话时仍选第一行，只有同一会话内删除才沿用原位置。
+            if (records.Count > 0 && selected != null && records[0].SessionId != selected.SessionId)
+                selectedIndex = -1;
             rows.Clear();
             rows.AddRange(records);
-            RefreshRows(selected, selectFirst);
+            RefreshRows(selected, selectFirst, selectedIndex);
         }
 
         public void Select(CaptureRecord record)
@@ -89,7 +115,7 @@ namespace Tsui.ProfilerInsight.UI.Views
             column.unbindCell = (cell, _) => cell.userData = null;
         }
 
-        private void RefreshRows(CaptureRecord selected, bool selectFirst = false)
+        private void RefreshRows(CaptureRecord selected, bool selectFirst = false, int previousIndex = -1)
         {
             var sortedColumns = list.sortedColumns.ToArray();
             rows.Sort((left, right) =>
@@ -114,7 +140,10 @@ namespace Tsui.ProfilerInsight.UI.Views
 
             var index = selected == null ? -1 : rows.IndexOf(selected);
             if (index < 0 && selectFirst && rows.Count > 0)
-                index = 0;
+            {
+                // 原选中项消失（删除、切换会话）时选原位置，下标超出则选最后一行。
+                index = previousIndex < 0 ? 0 : Math.Min(previousIndex, rows.Count - 1);
+            }
 
             list.SetSelectionWithoutNotify(index >= 0 ? new[] { index } : Array.Empty<int>());
             list.RefreshItems();

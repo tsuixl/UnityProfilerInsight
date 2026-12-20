@@ -58,6 +58,46 @@ namespace Tsui.ProfilerInsight.Tests.Core
         }
 
         [Test]
+        public void DeleteRecordRemovesItAndRaisesRecordsChangedOnce()
+        {
+            var source = new TestProfilerDataSource();
+            source.AddFrame(5, 17, 1000);
+            source.AddFrame(6, 20, 1100);
+            using var provider = new ProfilerInsightDataProvider(source);
+            var first = provider.CaptureFrame(5);
+            var second = provider.CaptureFrame(6);
+            var changes = 0;
+            provider.RecordsChanged += () => changes++;
+
+            provider.DeleteRecord(first);
+
+            Assert.That(changes, Is.EqualTo(1));
+            Assert.That(provider.Records.Single(), Is.SameAs(second));
+            Assert.That(provider.GetAnalysis(first), Is.Null);
+            Assert.That(provider.GetReport(first), Is.Null);
+            Assert.That(provider.GetAnalysis(second), Is.Not.Null);
+        }
+
+        [Test]
+        public void DeleteRecordIgnoresRecordsOutsideEverySession()
+        {
+            var source = new TestProfilerDataSource();
+            source.AddFrame(5, 17, 1000);
+            using var provider = new ProfilerInsightDataProvider(source);
+            var record = provider.CaptureFrame(5);
+            var changes = 0;
+            provider.RecordsChanged += () => changes++;
+
+            provider.DeleteRecord(new CaptureRecord { Id = 1, SessionId = provider.CurrentSessionId });
+            provider.DeleteRecord(new CaptureRecord { Id = 2, SessionId = "20200101-000000" });
+            provider.DeleteRecord(new CaptureRecord { Id = 3 });
+            provider.DeleteRecord(null);
+
+            Assert.That(changes, Is.Zero);
+            Assert.That(provider.Records.Single(), Is.SameAs(record));
+        }
+
+        [Test]
         public void UnreadableFrameDoesNotAddRecord()
         {
             using var provider = new ProfilerInsightDataProvider(new TestProfilerDataSource());

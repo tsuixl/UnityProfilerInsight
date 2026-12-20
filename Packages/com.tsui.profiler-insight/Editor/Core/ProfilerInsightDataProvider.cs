@@ -269,6 +269,34 @@ namespace Tsui.ProfilerInsight.Core
             AnalysisStateChanged?.Invoke(record);
         }
 
+        public void DeleteRecord(CaptureRecord record)
+        {
+            if (!TryGetRecordSession(record, out var session))
+                return;
+
+            session.Records.Remove(record);
+            ForgetRecord(record);
+            storage?.DeleteSnapshot(record);
+            storage?.DeleteReport(record);
+
+            if (session.Records.Count > 0)
+                storage?.WriteSession(session);
+            else
+            {
+                // 当前会话保留对象，后续新记录会重新写出。
+                if (session != current)
+                {
+                    sessions.Remove(session.Id);
+                    if (viewed == session)
+                        viewed = current;
+                }
+
+                storage?.DeleteSession(session.Id);
+            }
+
+            RecordsChanged?.Invoke();
+        }
+
         public void CancelAnalysis()
         {
             if (ai?.Cancel() != true)

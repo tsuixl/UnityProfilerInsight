@@ -148,6 +148,143 @@ namespace Tsui.ProfilerInsight.Tests.Storage
             Assert.That(warnings, Is.Empty);
         }
 
+        [Test]
+        public void DeletingARecordRemovesItsFilesAndKeepsTheOthersAfterReload()
+        {
+            var source = new TestProfilerDataSource();
+            source.AddFrame(4, 70, 1250);
+            source.AddFrame(5, 80, 1350);
+            string sessionId;
+            string snapshotPath;
+            string reportPath;
+            using (var storage = new InsightStorage(root, warnings.Add))
+            using (var provider = new ProfilerInsightDataProvider(source, storage: storage))
+            {
+                var first = provider.CaptureFrame(4);
+                var second = provider.CaptureFrame(5);
+                sessionId = first.SessionId;
+                var report = AnalysisReportParser.Parse(AnalysisTestData.ValidReport);
+                report.FrameIndex = first.PeakFrame;
+                report.ProviderName = "Claude Code CLI";
+                report.ModelName = "CLI default";
+                report.GeneratedAtUtc = DateTime.UtcNow;
+                Assert.That(storage.WriteReport(first, report), Is.True);
+                storage.Flush();
+                snapshotPath = Path.Combine(SessionPath(sessionId), "1.pinsight");
+                reportPath = Path.Combine(SessionPath(sessionId), "1.report.pinsight");
+                Assert.That(File.Exists(snapshotPath), Is.True);
+                Assert.That(File.Exists(reportPath), Is.True);
+                var changes = 0;
+                provider.RecordsChanged += () => changes++;
+
+                provider.DeleteRecord(first);
+                storage.Flush();
+
+                Assert.That(changes, Is.EqualTo(1));
+                Assert.That(provider.Records.Single(), Is.SameAs(second));
+                Assert.That(provider.GetAnalysis(first), Is.Null);
+                Assert.That(provider.GetReport(first), Is.Null);
+                Assert.That(File.Exists(snapshotPath), Is.False);
+                Assert.That(File.Exists(reportPath), Is.False);
+            }
+
+            using var reopenedStorage = new InsightStorage(root, warnings.Add);
+            using var reopened = new ProfilerInsightDataProvider(source, storage: reopenedStorage);
+            reopened.ViewSession(sessionId);
+            var restored = reopened.Records.Single();
+            Assert.That(restored.PeakFrame, Is.EqualTo(5));
+            Assert.That(reopened.GetAnalysis(restored), Is.Not.Null);
+            Assert.That(warnings, Is.Empty);
+        }
+
+        [Test]
+        public void DeletingTheLastRecordOfTheCurrentSessionRemovesItFromDiskAndLaterCapturesRewriteIt()
+        {
+            var source = new TestProfilerDataSource();
+            source.AddFrame(4, 70, 1250);
+            source.AddFrame(5, 80, 1350);
+            using var storage = new InsightStorage(root, warnings.Add);
+            using var provider = new ProfilerInsightDataProvider(source, storage: storage);
+            var record = provider.CaptureFrame(4);
+            var sessionId = provider.CurrentSessionId;
+            storage.Flush();
+            Assert.That(Directory.Exists(SessionPath(sessionId)), Is.True);
+
+            provider.DeleteRecord(record);
+            storage.Flush();
+
+            Assert.That(provider.Records, Is.Empty);
+            Assert.That(provider.CurrentSessionId, Is.EqualTo(sessionId));
+            Assert.That(Directory.Exists(SessionPath(sessionId)), Is.False);
+
+            var next = provider.CaptureFrame(5);
+            storage.Flush();
+
+            Assert.That(next.Id, Is.Not.EqualTo(record.Id));
+            Assert.That(provider.Records.Single(), Is.SameAs(next));
+            Assert.That(storage.ReadSession(sessionId).Records.Single().PeakFrame, Is.EqualTo(5));
+            Assert.That(warnings, Is.Empty);
+        }
+
+        [Test]
+        public void DeletingTheLastRecordOfAHistorySessionRemovesItAndSwitchesBackToTheCurrentSession()
+        {
+            var source = new TestProfilerDataSource();
+            source.AddFrame(4, 70, 1250);
+            string previousId;
+            using (var storage = new InsightStorage(root, warnings.Add))
+            using (var original = new ProfilerInsightDataProvider(source, storage: storage))
+                previousId = original.CaptureFrame(4).SessionId;
+
+            using var reopenedStorage = new InsightStorage(root, warnings.Add);
+            using var reopened = new ProfilerInsightDataProvider(source, storage: reopenedStorage);
+            reopened.ViewSession(previousId);
+            Assert.That(reopened.ViewedSessionId, Is.EqualTo(previousId));
+
+            reopened.DeleteRecord(reopened.Records.Single());
+            reopenedStorage.Flush();
+
+            Assert.That(reopened.Sessions.Select(session => session.Id), Is.EqualTo(new[] { reopened.CurrentSessionId }));
+            Assert.That(reopened.ViewedSessionId, Is.EqualTo(reopened.CurrentSessionId));
+            Assert.That(Directory.Exists(SessionPath(previousId)), Is.False);
+            Assert.That(warnings, Is.Empty);
+        }
+
+        [Test]
+        public void DeletingTheRecordBeingAnalyzedCancelsItAndNeverWritesTheReportBack()
+        {
+            var source = new TestProfilerDataSource();
+            source.AddFrame(4, 70, 1250);
+            using var workerEntered = new System.Threading.ManualResetEventSlim();
+            var fake = new TestAIProvider
+            {
+                Analyze = (_, token) =>
+                {
+                    workerEntered.Set();
+                    token.WaitHandle.WaitOne(TimeSpan.FromSeconds(5));
+                    return AnalysisTestData.ValidReport;
+                }
+            };
+            using var storage = new InsightStorage(root, warnings.Add);
+            using var provider = new ProfilerInsightDataProvider(source, storage: storage, ai: CreateAI(fake));
+            var record = provider.CaptureFrame(4);
+            var sessionId = record.SessionId;
+            provider.RequestAnalysis(record);
+            Assert.That(workerEntered.Wait(TimeSpan.FromSeconds(5)), Is.True);
+
+            provider.DeleteRecord(record);
+            AIAnalysisServiceTests.PumpUntil(() => !provider.IsAnalysisRunning, provider.ProcessAnalysisCallbacks);
+            storage.Flush();
+
+            Assert.That(provider.IsAnalysisRunning, Is.False);
+            Assert.That(provider.GetAnalysisStatus(record).State, Is.EqualTo(AIAnalysisState.None));
+            Assert.That(provider.GetReport(record), Is.Null);
+            Assert.That(record.HasAIReport, Is.False);
+            Assert.That(storage.ReadReport(record), Is.Null);
+            Assert.That(Directory.Exists(SessionPath(sessionId)), Is.False);
+            Assert.That(warnings, Is.Empty);
+        }
+
         private static AIAnalysisService CreateAI(TestAIProvider provider)
         {
             return new AIAnalysisService(new[] { provider }, new AIAnalysisOptions(AIChannel.Auto, "test-model"));

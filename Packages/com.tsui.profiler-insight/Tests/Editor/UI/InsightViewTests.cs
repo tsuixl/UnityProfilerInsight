@@ -983,6 +983,182 @@ namespace Tsui.ProfilerInsight.Tests.UI
             }
         }
 
+        [Test]
+        public void ContextMenuOffersDeleteBelowExportAfterASeparator()
+        {
+            var data = new MockInsightDataProvider();
+            using var root = CreateRoot(data);
+            var menu = new DropdownMenu();
+
+            root.CaptureList.PopulateMenu(menu, data.Records[0]);
+
+            var items = menu.MenuItems();
+            Assert.That(items.Count, Is.EqualTo(3));
+            Assert.That(((DropdownMenuAction)items[0]).name, Is.EqualTo("Export as JSON..."));
+            Assert.That(items[1], Is.InstanceOf<DropdownMenuSeparator>());
+            Assert.That(((DropdownMenuAction)items[2]).name, Is.EqualTo("Delete"));
+        }
+
+        [Test]
+        public void DeletingARecordWithoutAReportSkipsTheConfirmation()
+        {
+            var data = new MockInsightDataProvider();
+            var confirms = 0;
+            using var root = CreateRoot(data);
+            root.ConfirmDelete = _ =>
+            {
+                confirms++;
+                return true;
+            };
+            var record = data.Records[0];
+
+            ExecuteDelete(root, record);
+
+            Assert.That(confirms, Is.Zero);
+            Assert.That(data.Records, Has.No.Member(record));
+            Assert.That(data.Records.Count, Is.EqualTo(5));
+        }
+
+        [TestCase(false)]
+        [TestCase(true)]
+        public void DeletingARecordWithAReportAsksFirstAndHonorsTheAnswer(bool confirmed)
+        {
+            var data = new MockInsightDataProvider();
+            var asked = new List<CaptureRecord>();
+            using var root = CreateRoot(data);
+            root.ConfirmDelete = record =>
+            {
+                asked.Add(record);
+                return confirmed;
+            };
+            var record = data.Records.Single(item => item.HasAIReport);
+
+            ExecuteDelete(root, record);
+
+            Assert.That(asked, Is.EqualTo(new[] { record }));
+            Assert.That(data.Records.Contains(record), Is.Not.EqualTo(confirmed));
+            Assert.That(data.Records.Count, Is.EqualTo(confirmed ? 5 : 6));
+        }
+
+        [Test]
+        public void DeletingAMiddleRowSelectsTheNextRecordAndSyncsTheDetail()
+        {
+            var data = new MockInsightDataProvider();
+            using var root = CreateRoot(data);
+            var list = root.Element.Q<MultiColumnListView>("capture-list");
+            var next = data.Records[2];
+            list.selectedIndex = 1;
+
+            ExecuteDelete(root, data.Records[1]);
+
+            Assert.That(list.itemsSource.Count, Is.EqualTo(5));
+            Assert.That(list.selectedIndex, Is.EqualTo(1));
+            Assert.That(list.selectedItem, Is.SameAs(next));
+            Assert.That(root.CaptureDetail.Element.Q<Label>("frame-number").text, Is.EqualTo("Frame " + next.PeakFrame));
+            Assert.That(root.Element.Q<Label>("session-summary").text, Is.EqualTo("5 stutters"));
+        }
+
+        [Test]
+        public void DeletingTheLastRowSelectsTheNewLastRecord()
+        {
+            var data = new MockInsightDataProvider();
+            using var root = CreateRoot(data);
+            var list = root.Element.Q<MultiColumnListView>("capture-list");
+            var previous = data.Records[4];
+            list.selectedIndex = 5;
+
+            ExecuteDelete(root, data.Records[5]);
+
+            Assert.That(list.selectedIndex, Is.EqualTo(4));
+            Assert.That(list.selectedItem, Is.SameAs(previous));
+            Assert.That(root.CaptureDetail.Element.Q<Label>("frame-number").text, Is.EqualTo("Frame " + previous.PeakFrame));
+        }
+
+        [Test]
+        public void DeletingTheOnlyRecordHidesTheDetailAndShowsTheEmptyState()
+        {
+            var data = new MockInsightDataProvider(withSampleRecords: false);
+            var only = data.AddDetectedFrame(50, 55);
+            using var root = CreateRoot(data);
+            var list = root.Element.Q<MultiColumnListView>("capture-list");
+            Assert.That(list.selectedItem, Is.SameAs(only));
+
+            ExecuteDelete(root, only);
+
+            Assert.That(list.itemsSource.Count, Is.Zero);
+            Assert.That(list.selectedItem, Is.Null);
+            Assert.That(root.Element.Q<HelpBox>("no-records").style.display.value, Is.EqualTo(DisplayStyle.Flex));
+            Assert.That(root.CaptureDetail.Element.style.display.value, Is.EqualTo(DisplayStyle.None));
+        }
+
+        [Test]
+        public void DeleteKeyDeletesTheSelectedRecord()
+        {
+            var data = new MockInsightDataProvider();
+            using var root = CreateRoot(data);
+            var list = root.Element.Q<MultiColumnListView>("capture-list");
+            var selected = data.Records[3];
+            list.selectedIndex = 3;
+
+            using (var other = KeyDownEvent.GetPooled('\0', UnityEngine.KeyCode.A, UnityEngine.EventModifiers.None))
+                root.CaptureList.OnKeyDown(other);
+            Assert.That(data.Records, Has.Member(selected));
+
+            using (var press = KeyDownEvent.GetPooled('\0', UnityEngine.KeyCode.Delete, UnityEngine.EventModifiers.None))
+                root.CaptureList.OnKeyDown(press);
+
+            Assert.That(data.Records, Has.No.Member(selected));
+            Assert.That(list.itemsSource.Count, Is.EqualTo(5));
+        }
+
+        [UnityTest]
+        public IEnumerator DeleteKeyReachesTheListThroughThePanel()
+        {
+            var data = new MockInsightDataProvider();
+            using var root = CreateRoot(data);
+            // 无报告的记录不应弹确认框
+            root.ConfirmDelete = _ =>
+            {
+                Assert.Fail("Unexpected delete confirmation.");
+                return false;
+            };
+            var list = root.Element.Q<MultiColumnListView>("capture-list");
+            var record = data.Records.First(item => !item.HasAIReport);
+            var window = ShowInWindow(root);
+            try
+            {
+                yield return Layout();
+                list.selectedIndex = list.itemsSource.IndexOf(record);
+                Assert.That(list.selectedItem, Is.SameAs(record));
+                var countBefore = list.itemsSource.Count;
+
+                list.Focus();
+                yield return null;
+                var focused = list.panel.focusController.focusedElement as VisualElement;
+                Assert.That(focused, Is.Not.Null);
+                Assert.That(focused == list || list.Contains(focused), Is.True);
+                using (var press = KeyDownEvent.GetPooled('\0', UnityEngine.KeyCode.Delete, UnityEngine.EventModifiers.None))
+                {
+                    press.target = focused;
+                    focused.SendEvent(press);
+                }
+
+                Assert.That(data.Records, Has.No.Member(record));
+                Assert.That(list.itemsSource.Count, Is.EqualTo(countBefore - 1));
+            }
+            finally
+            {
+                InsightTestWindow.CloseAndForget(window);
+            }
+        }
+
+        private static void ExecuteDelete(InsightRootView root, CaptureRecord record)
+        {
+            var menu = new DropdownMenu();
+            root.CaptureList.PopulateMenu(menu, record);
+            menu.MenuItems().OfType<DropdownMenuAction>().Single(action => action.name == "Delete").Execute();
+        }
+
         private static InsightRootView CreateRoot(IInsightDataProvider data)
         {
             return new InsightRootView(data, () => true, _ => { });

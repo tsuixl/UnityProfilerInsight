@@ -17,7 +17,7 @@ namespace Tsui.ProfilerInsight.Tests.Preview
         private const string HistoryId = "20261219-120000";
 
         private readonly List<CaptureRecord> records = new List<CaptureRecord>();
-        private readonly CaptureRecord[] history =
+        private readonly List<CaptureRecord> history = new List<CaptureRecord>
         {
             CreateRecord(1, 5.5, 321, 322, 322, 65.5, sessionId: HistoryId)
         };
@@ -51,7 +51,7 @@ namespace Tsui.ProfilerInsight.Tests.Preview
         public IReadOnlyList<SessionInfo> Sessions => new[]
         {
             new SessionInfo(CurrentId, new DateTime(2026, 12, 20, 12, 0, 0, DateTimeKind.Utc), records.Count, true),
-            new SessionInfo(HistoryId, new DateTime(2026, 12, 19, 12, 0, 0, DateTimeKind.Utc), history.Length, false)
+            new SessionInfo(HistoryId, new DateTime(2026, 12, 19, 12, 0, 0, DateTimeKind.Utc), history.Count, false)
         };
         public string ViewedSessionId { get; private set; } = CurrentId;
         public bool CanRequestAnalysis => true;
@@ -155,6 +155,18 @@ namespace Tsui.ProfilerInsight.Tests.Preview
                 return;
             analyzing = null;
             AnalysisStateChanged?.Invoke(record);
+        }
+
+        public void DeleteRecord(CaptureRecord record)
+        {
+            if (record == null || !records.Remove(record) && !history.Remove(record))
+                return;
+            if (record == analyzing)
+                CancelAnalysis();
+            reports.Remove(record);
+            errors.Remove(record);
+            analyses.Remove(record);
+            RecordsChanged?.Invoke();
         }
 
         public void FailAnalysis(string error)

@@ -24,5 +24,6 @@ namespace Tsui.ProfilerInsight.Core
         AIAnalysisStatus GetAnalysisStatus(CaptureRecord record);
         void RequestAnalysis(CaptureRecord record, AIAnalysisChoice? choice = null);
         void CancelAnalysis();
+        void DeleteRecord(CaptureRecord record);
     }
 }
