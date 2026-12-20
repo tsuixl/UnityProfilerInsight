@@ -150,6 +150,7 @@ namespace Tsui.ProfilerInsight.Tests.Core
         public long FirstFrameIndex => frames.Count == 0 ? -1 : frames.Keys.First();
         public long LastFrameIndex => frames.Count == 0 ? -1 : frames.Keys.Last();
         public int SnapshotReads { get; private set; }
+        public int TimingReads { get; private set; }
         public long? UnreadableSnapshotIndex { get; set; }
 
         public FrameSnapshot AddFrame(long frameIndex, double frameMs, double frameStartMs, double editorLoopMs = 0)
@@ -184,6 +185,7 @@ namespace Tsui.ProfilerInsight.Tests.Core
 
         public bool TryReadFrameTime(long frameIndex, out FrameTiming timing)
         {
+            TimingReads++;
             var found = frames.TryGetValue(frameIndex, out var frame);
             timing = found ? new FrameTiming(frame.FrameMs, frame.FrameStartMs, frame.EditorLoopMs) : default;
             return found;

@@ -84,10 +84,12 @@ Profiler 录制期间自动检测并记录卡顿。录制流程独立于 AI 分�
 | 视图切换 | 用工具栏内的 `ToolbarToggle` 或下拉菜单切换，方式与 CPU 模块切换 Timeline / Hierarchy 一致（Unity 2022.3 的 UI Toolkit 没有 `TabView`） |
 | 调用树 | 列名、单位和数字格式与原生 Hierarchy 一致：Total、Self、Calls、GC Alloc、Time ms、Self ms |
 | 强调 | “AI 分析”为普通工具栏按钮；严重程度只用小图标或文字颜色表示 |
-| 模块曲线 | 通过 `ProfilerModule` 的计数器声明，由 Unity 绘制 |
+| 模块曲线 | 由 Unity 绘制带毫秒刻度的堆叠面积图 |
 
 - `Insight.uss` 只负责布局（间距、宽高），不定义视觉风格。
 - 界面文案默认英文，与原生 Profiler 一致，中文为可选语言；AI 报告的输出语言单独设置。
+
+Insight 图表的 `CPU Time` 使用与卡顿检测相同的帧耗时，`Stutter` 条目显示当前会话自动检测到的卡顿段，手动抓取的帧不标记。Unity 缺少事后填充图表数据的公开接口，`InsightChartFeed` 集中通过反射写入图表内部数组。目前仅在 Unity 2022.3 验证过。反射失效时图表留空，Insight 详情面板和其他功能仍可使用。
 
 ### 设置
 

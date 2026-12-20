@@ -66,6 +66,7 @@ namespace Tsui.ProfilerInsight.Core
         }
 
         internal string CurrentSessionId => current.Id;
+        internal IReadOnlyList<CaptureRecord> CurrentRecords => current.Records;
         internal bool CaptureSuppressed { get; set; }
         public string ViewedSessionId => viewed.Id;
         public bool CanRequestAnalysis => ai != null;

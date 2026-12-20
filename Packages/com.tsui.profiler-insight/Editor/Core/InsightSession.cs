@@ -21,6 +21,7 @@ namespace Tsui.ProfilerInsight.Core
         private readonly IProfilerDataSource source;
         private readonly FrameMonitor monitor;
         private readonly ProfilerInsightDataProvider data;
+        private readonly InsightChartData chart;
         private readonly InsightStorage storage;
         private readonly Queue<StutterSegment> pending = new Queue<StutterSegment>();
         private InsightSettings settings;
@@ -34,6 +35,7 @@ namespace Tsui.ProfilerInsight.Core
             this.source = source;
             this.storage = storage;
             data = new ProfilerInsightDataProvider(source, maxRecords, storage, maxSessions, resumeSessionId, ai);
+            chart = new InsightChartData(source, () => data.CurrentRecords);
             monitor = new FrameMonitor(source, detectionSettings, monitoringEnabled);
             monitor.StutterDetected += pending.Enqueue;
             monitor.SessionReset += pending.Clear;
@@ -67,6 +69,7 @@ namespace Tsui.ProfilerInsight.Core
         }
 
         public IInsightDataProvider Data => data;
+        internal IInsightChartSource Chart => chart;
 
         internal static bool SuppressCurrentForTests
         {
@@ -121,6 +124,7 @@ namespace Tsui.ProfilerInsight.Core
             monitor.StutterDetected -= pending.Enqueue;
             monitor.SessionReset -= pending.Clear;
             monitor.Dispose();
+            chart.Dispose();
             data.Dispose();
             (source as IDisposable)?.Dispose();
             pending.Clear();

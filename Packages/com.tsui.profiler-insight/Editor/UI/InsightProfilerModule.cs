@@ -8,8 +8,12 @@ namespace Tsui.ProfilerInsight.UI
     public sealed class InsightProfilerModule : ProfilerModule
     {
         public InsightProfilerModule()
-            : base(new[] { new ProfilerCounterDescriptor("Main Thread", ProfilerCategory.Internal) },
-                ProfilerModuleChartType.Line)
+            : base(new[]
+                {
+                    new ProfilerCounterDescriptor("CPU Time", ProfilerCategory.Scripts),
+                    new ProfilerCounterDescriptor("Stutter", ProfilerCategory.Scripts)
+                },
+                ProfilerModuleChartType.StackedTimeArea)
         {
         }
 

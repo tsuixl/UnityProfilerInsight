@@ -20,7 +20,7 @@ v0.1.0 的目标是打通“发现卡顿、查看帧证据、按需 AI 分析”
 
 ## 待验证
 
-- 真机连接下 Insight 模块曲线可用的计数器（M1）
+- 真机连接下验证 Insight 图表的帧耗时与卡顿标记（M1，图表已接入帧数据）
 - 真机 Development Build 连接下的帧读取与卡顿检测（M1–M2 仅在 Editor 下验证）
 - 真实项目下卡顿快照的典型体积（单个快照的节点上限为 20000）
 - DeepSeek 与 OpenAI 兼容通道的真实调用（模型名以 `/models` 接口为准，JSON 输出用 `response_format`，思考等级用 `reasoning_effort`，尚未用真实 Key 验证）
