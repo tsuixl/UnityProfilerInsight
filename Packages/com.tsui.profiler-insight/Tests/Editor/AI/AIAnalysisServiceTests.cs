@@ -35,6 +35,168 @@ namespace Tsui.ProfilerInsight.Tests.AI
 
     internal sealed class AIAnalysisServiceTests
     {
+        private static readonly string ReportWithReference = AnalysisTestData.ValidReport.Insert(AnalysisTestData.ValidReport.Length - 1,
+            ",\"codeReferences\":[{\"file\":\"Assets/Example.cs\",\"line\":11,\"note\":\"Allocates in the loop.\",\"fix\":\"\",\"code\":\"\"}]");
+
+        [TestCase(false, true, true, "off")]
+        [TestCase(true, false, false, "no source")]
+        [TestCase(true, true, false, "no locations")]
+        [TestCase(true, true, true, "no evidence")]
+        public void SkipsTheSecondRequestWhenTracingCannotRun(bool traceEnabled, bool sourceEnabled, bool hasReference, string scenario)
+        {
+            var requests = 0;
+            var history = new TestHistory { Evidence = new HistoryEvidence("No history") };
+            var provider = new TestAIProvider
+            {
+                Analyze = (_, _) =>
+                {
+                    requests++;
+                    return hasReference ? ReportWithReference : AnalysisTestData.ValidReport;
+                }
+            };
+            var options = new AIAnalysisOptions(AIChannel.Auto, allowSourceAccess: sourceEnabled, traceAuthors: traceEnabled);
+            using var service = new AIAnalysisService(new[] { provider }, options, Path.GetTempPath, history);
+
+            var report = Complete(service);
+
+            Assert.That(requests, Is.EqualTo(1));
+            Assert.That(history.Calls, Is.EqualTo(scenario == "no evidence" ? 1 : 0));
+            if (scenario == "no evidence")
+                Assert.That(report.CodeReferences[0].TraceNote, Is.EqualTo("No history"));
+            else if (hasReference)
+                Assert.That(report.CodeReferences[0].TraceNote, Is.Empty);
+            else
+                Assert.That(report.CodeReferences, Is.Empty);
+        }
+
+        [TestCase(AIChannel.ClaudeCli)]
+        [TestCase(AIChannel.CodexCli)]
+        [TestCase(AIChannel.DeepSeek)]
+        [TestCase(AIChannel.OpenAICompatible)]
+        public void TracesInTheSameChannelWithNoSourceToolsAndReportsProgress(AIChannel channel)
+        {
+            var requests = new List<AIAnalysisRequest>();
+            var progress = new List<string>();
+            var history = new TestHistory();
+            var provider = new TestAIProvider(channel)
+            {
+                Analyze = (request, _) =>
+                {
+                    requests.Add(request);
+                    return requests.Count == 1 ? ReportWithReference :
+                        "{\"traces\":[{\"index\":0,\"revision\":\"r12\",\"author\":\"\",\"note\":\"The allocation was added here.\"}]}";
+                }
+            };
+            var options = new AIAnalysisOptions(channel, "selected-model", "selected-model", 10,
+                "selected-model", "selected-model", AIReportLanguage.SimplifiedChinese, "high", "high", "high", "high");
+            using var service = new AIAnalysisService(new[] { provider }, options, Path.GetTempPath, history);
+            var thread = Thread.CurrentThread.ManagedThreadId;
+            AIAnalysisReport report = null;
+            string error = null;
+            Assert.That(service.TryStart(AnalysisTestData.CreateRecord(), AnalysisTestData.CreateFrame(), message =>
+            {
+                Assert.That(Thread.CurrentThread.ManagedThreadId, Is.EqualTo(thread));
+                progress.Add(message);
+            }, (result, message) => { report = result; error = message; }), Is.True);
+
+            PumpUntil(() => !service.IsRunning, service.ProcessCallbacks);
+
+            Assert.That(error, Is.Null);
+            Assert.That(requests, Has.Count.EqualTo(2));
+            Assert.That(requests[0].Source, Is.Not.Null);
+            Assert.That(requests[1].Source, Is.Null);
+            Assert.That(requests[1].Schema, Is.EqualTo(AuthorTrace.Schema));
+            Assert.That(requests[1].Model, Is.EqualTo(requests[0].Model));
+            Assert.That(requests[1].Effort, Is.EqualTo(requests[0].Effort));
+            Assert.That(requests[1].Prompt, Does.Contain("Simplified Chinese").And.Contain("Assets/Example.cs:11"));
+            Assert.That(requests[1].Timeout, Is.GreaterThan(TimeSpan.Zero).And.LessThanOrEqualTo(history.Timeout));
+            Assert.That(history.Calls, Is.EqualTo(1));
+            Assert.That(progress, Does.Contain("Tracing who introduced the problem…"));
+            Assert.That(report.CodeReferences[0].Author, Is.EqualTo("Vera Vector"));
+            Assert.That(report.CodeReferences[0].TraceNote, Is.EqualTo("The allocation was added here."));
+        }
+
+        [TestCase("provider", "AI provider could not complete")]
+        [TestCase("json", "response was not valid")]
+        [TestCase("timeout", "time limit was reached")]
+        [TestCase("history timeout", "time limit was reached")]
+        public void TraceFailureReturnsTheAnalysisWithAReportSafeReason(string scenario, string reason)
+        {
+            var requests = 0;
+            var provider = new TestAIProvider
+            {
+                Analyze = (_, _) =>
+                {
+                    if (++requests == 1)
+                        return ReportWithReference;
+                    if (scenario == "provider")
+                        throw new AIProviderException("token=private C:\\private\\configuration");
+                    if (scenario == "timeout")
+                        throw new TimeoutException();
+                    return "not JSON";
+                }
+            };
+            using var service = new AIAnalysisService(new[] { provider }, new AIAnalysisOptions(AIChannel.Auto),
+                Path.GetTempPath, new TestHistory { TimesOut = scenario == "history timeout" });
+
+            var report = Complete(service);
+
+            Assert.That(requests, Is.EqualTo(scenario == "history timeout" ? 1 : 2));
+            Assert.That(report.CodeReferences[0].TraceNote, Does.Contain(reason).And.Not.Contain("private"));
+            Assert.That(report.CodeReferences[0].Author, Is.Empty);
+        }
+
+        [Test]
+        public void CancelWhileTracingCancelsTheEntireAnalysis()
+        {
+            using var tracing = new ManualResetEventSlim();
+            var provider = new TestAIProvider
+            {
+                Analyze = (request, cancellation) =>
+                {
+                    if (request.Source != null)
+                        return ReportWithReference;
+                    tracing.Set();
+                    cancellation.WaitHandle.WaitOne();
+                    cancellation.ThrowIfCancellationRequested();
+                    return "";
+                }
+            };
+            using var service = new AIAnalysisService(new[] { provider }, new AIAnalysisOptions(AIChannel.Auto),
+                Path.GetTempPath, new TestHistory());
+            var completed = false;
+            Assert.That(Start(service, (report, error) =>
+            {
+                Assert.That(report, Is.Null);
+                Assert.That(error, Is.Null);
+                completed = true;
+            }), Is.True);
+            Assert.That(tracing.Wait(TimeSpan.FromSeconds(5)), Is.True);
+
+            Assert.That(service.Cancel(), Is.True);
+            PumpUntil(() => !service.IsRunning, service.ProcessCallbacks);
+
+            Assert.That(completed, Is.True);
+        }
+
+        private sealed class TestHistory : IProjectHistoryAccess
+        {
+            public HistoryEvidence Evidence = AuthorTraceTests.History();
+            public int Calls;
+            public TimeSpan Timeout;
+            public bool TimesOut;
+
+            public HistoryEvidence Read(string projectRoot, string relativeFile, int line, TimeSpan timeout,
+                CancellationToken cancellation)
+            {
+                Calls++;
+                Timeout = timeout;
+                if (TimesOut)
+                    throw new TimeoutException();
+                return Evidence;
+            }
+        }
+
         [TestCase(true)]
         [TestCase(false)]
         public void AutoChecksClaudeFirstAndFallsBackToCodexOnlyWhenUnavailable(bool claudeAvailable)

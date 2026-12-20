@@ -539,7 +539,8 @@ namespace Tsui.ProfilerInsight.Tests.AI
             }
 
             public CliProcessResult Run(string executable, IReadOnlyList<string> arguments, string input,
-                string workingDirectory, TimeSpan timeout, CancellationToken cancellation, int stdoutLimit)
+                string workingDirectory, TimeSpan timeout, CancellationToken cancellation, int stdoutLimit,
+                bool tolerateInvalidUtf8, IReadOnlyDictionary<string, string> environment)
             {
                 return run((executable, arguments, input, workingDirectory, timeout, cancellation, stdoutLimit));
             }

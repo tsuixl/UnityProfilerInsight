@@ -352,7 +352,7 @@ namespace Tsui.ProfilerInsight.AI
             return result;
         }
 
-        private FileSystemInfo Resolve(string path, CancellationToken cancellation)
+        internal FileSystemInfo Resolve(string path, CancellationToken cancellation)
         {
             cancellation.ThrowIfCancellationRequested();
             if (string.IsNullOrWhiteSpace(path))

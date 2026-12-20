@@ -35,13 +35,14 @@ namespace Tsui.ProfilerInsight.AI
     internal sealed class AIAnalysisRequest
     {
         public AIAnalysisRequest(string prompt, string model, string effort, TimeSpan timeout,
-            ProjectSourceAccess source = null)
+            ProjectSourceAccess source = null, string schema = null)
         {
             Prompt = prompt;
             Model = model;
             Effort = effort;
             Timeout = timeout;
             Source = source;
+            Schema = schema ?? AnalysisReportParser.GetSchema(source != null);
         }
 
         public string Prompt { get; }
@@ -49,7 +50,7 @@ namespace Tsui.ProfilerInsight.AI
         public string Effort { get; }
         public TimeSpan Timeout { get; }
         public ProjectSourceAccess Source { get; }
-        public string Schema => AnalysisReportParser.GetSchema(Source != null);
+        public string Schema { get; }
     }
 
     internal interface IAIProvider

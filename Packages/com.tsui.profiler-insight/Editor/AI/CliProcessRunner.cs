@@ -13,7 +13,8 @@ namespace Tsui.ProfilerInsight.AI
     internal interface ICliProcessRunner
     {
         CliProcessResult Run(string executable, IReadOnlyList<string> arguments, string input, string workingDirectory,
-            TimeSpan timeout, CancellationToken cancellation, int stdoutLimit = CliProcessRunner.DefaultOutputLimit);
+            TimeSpan timeout, CancellationToken cancellation, int stdoutLimit = CliProcessRunner.DefaultOutputLimit,
+            bool tolerateInvalidUtf8 = false, IReadOnlyDictionary<string, string> environment = null);
     }
 
     internal sealed class CliProcessResult
@@ -36,10 +37,16 @@ namespace Tsui.ProfilerInsight.AI
         internal const int DefaultOutputLimit = 1024 * 1024;
 
         public CliProcessResult Run(string executable, IReadOnlyList<string> arguments, string input, string workingDirectory,
-            TimeSpan timeout, CancellationToken cancellation, int stdoutLimit = DefaultOutputLimit)
+            TimeSpan timeout, CancellationToken cancellation, int stdoutLimit = DefaultOutputLimit,
+            bool tolerateInvalidUtf8 = false, IReadOnlyDictionary<string, string> environment = null)
         {
             cancellation.ThrowIfCancellationRequested();
             var startInfo = CreateStartInfo(executable, arguments, workingDirectory);
+            if (tolerateInvalidUtf8)
+                startInfo.StandardOutputEncoding = startInfo.StandardErrorEncoding = new UTF8Encoding(false);
+            if (environment != null)
+                foreach (var variable in environment)
+                    startInfo.EnvironmentVariables[variable.Key] = variable.Value;
             var clock = Stopwatch.StartNew();
             using var process = Process.Start(startInfo);
             if (process == null)

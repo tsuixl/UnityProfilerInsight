@@ -13,7 +13,8 @@ namespace Tsui.ProfilerInsight.AI
         public AIAnalysisOptions(AIChannel channel, string claudeModel = null, string codexModel = null,
             int timeoutSeconds = DefaultTimeoutSeconds, string deepSeekModel = null, string openAICompatibleModel = null,
             AIReportLanguage language = AIReportLanguage.English, string claudeEffort = null, string codexEffort = null,
-            string deepSeekEffort = null, string openAICompatibleEffort = null, bool allowSourceAccess = true)
+            string deepSeekEffort = null, string openAICompatibleEffort = null, bool allowSourceAccess = true,
+            bool traceAuthors = true)
         {
             Channel = channel;
             ClaudeModel = claudeModel;
@@ -27,6 +28,7 @@ namespace Tsui.ProfilerInsight.AI
             Language = language;
             Timeout = TimeSpan.FromSeconds(timeoutSeconds > 0 ? timeoutSeconds : DefaultTimeoutSeconds);
             AllowSourceAccess = allowSourceAccess;
+            TraceAuthors = traceAuthors;
         }
 
         public const int DefaultTimeoutSeconds = 300;
@@ -42,6 +44,7 @@ namespace Tsui.ProfilerInsight.AI
         public AIReportLanguage Language { get; }
         public TimeSpan Timeout { get; }
         public bool AllowSourceAccess { get; }
+        public bool TraceAuthors { get; }
 
         public string ModelFor(AIChannel channel)
         {
@@ -76,22 +79,25 @@ namespace Tsui.ProfilerInsight.AI
         private readonly Func<IEnumerable<IAIProvider>> createProviders;
         private readonly Func<AIAnalysisOptions> readOptions;
         private readonly Func<string> projectRoot;
+        private readonly IProjectHistoryAccess history;
         private readonly ConcurrentQueue<Action> mainThread = new ConcurrentQueue<Action>();
         private CancellationTokenSource cancellation;
         private Task worker;
         private bool disposed;
 
-        public AIAnalysisService(IEnumerable<IAIProvider> providers, AIAnalysisOptions options, Func<string> projectRoot = null)
-            : this(() => providers, () => options, projectRoot)
+        public AIAnalysisService(IEnumerable<IAIProvider> providers, AIAnalysisOptions options, Func<string> projectRoot = null,
+            IProjectHistoryAccess history = null)
+            : this(() => providers, () => options, projectRoot, history)
         {
         }
 
         public AIAnalysisService(Func<IEnumerable<IAIProvider>> createProviders, Func<AIAnalysisOptions> readOptions,
-            Func<string> projectRoot = null)
+            Func<string> projectRoot = null, IProjectHistoryAccess history = null)
         {
             this.createProviders = createProviders;
             this.readOptions = readOptions;
             this.projectRoot = projectRoot;
+            this.history = history ?? new ProjectHistoryAccess();
         }
 
         public bool IsRunning => cancellation != null;
@@ -139,6 +145,16 @@ namespace Tsui.ProfilerInsight.AI
                     if (effort != null)
                         report.ModelName += $" ({effort})";
                     report.GeneratedAtUtc = DateTime.UtcNow;
+                    if (options.TraceAuthors && access != null && report.CodeReferences.Count > 0)
+                    {
+                        mainThread.Enqueue(() =>
+                        {
+                            if (!source.IsCancellationRequested)
+                                progress?.Invoke("Tracing who introduced the problem…");
+                        });
+                        report.CodeReferences = AuthorTrace.Run(report.CodeReferences, access.ProjectRoot, history, provider,
+                            request, options.Language, source.Token);
+                    }
                 }
                 catch (OperationCanceledException) when (source.IsCancellationRequested)
                 {

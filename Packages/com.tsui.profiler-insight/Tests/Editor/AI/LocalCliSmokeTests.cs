@@ -1,4 +1,5 @@
 using System;
+using System.Diagnostics;
 using System.IO;
 using System.Linq;
 using System.Threading;
@@ -47,6 +48,69 @@ namespace Tsui.ProfilerInsight.Tests.AI
         public void AnalyzeSyntheticFrameWithProjectSourceUsingCodexCli()
         {
             AnalyzeSyntheticFrameWithProjectSource(new CodexCliProvider(new CliExecutableLocator(), new CliProcessRunner()));
+        }
+
+        [Test, Explicit, Category("LocalCli")]
+        public void TracesTheProblemIntroducerWithFirstAvailableCli()
+        {
+            var provider = CreateProviders().FirstOrDefault(candidate => ReadStatus(candidate).Availability == AIAvailability.Available);
+            if (provider == null)
+                Assert.Ignore("Install and sign in to Claude Code CLI or Codex CLI to run this test.");
+
+            const string relativeFile = "Assets/Scripts/SpikeMaker.cs";
+            const string introducer = "Vera Vector";
+            var root = HistoryTestRepository.CreateDirectory();
+            try
+            {
+                var repository = new HistoryTestRepository(root);
+                repository.Require("git");
+                repository.Git("init");
+                var file = Path.Combine(root, relativeFile);
+                Directory.CreateDirectory(Path.GetDirectoryName(file));
+                const string before = "using UnityEngine;\n\npublic sealed class SpikeMaker : MonoBehaviour\n" +
+                    "{\n    private string label;\n\n    private void Awake()\n    {\n        label = string.Empty;\n    }\n}\n";
+                const string expensive = "        for (var i = 0; i < 10000; i++)\n            label += i.ToString();\n";
+                File.WriteAllText(file, before, CliProcessRunner.Utf8);
+                repository.Git("add", ".");
+                repository.GitCommit("Remy Render", "Add a label update");
+                var introduced = before.Replace("void Awake()", "void Update()")
+                    .Replace("        label = string.Empty;\n", "        label = string.Empty;\n" + expensive);
+                File.WriteAllText(file, introduced, CliProcessRunner.Utf8);
+                repository.Git("add", ".");
+                repository.GitCommit(introducer, "Build the label from ten thousand entries every frame");
+                File.WriteAllText(file, introduced.Replace("            label +=", "                label +="), CliProcessRunner.Utf8);
+                repository.Git("add", ".");
+                repository.GitCommit("Finn Format", "Adjust indentation only");
+
+                var frame = AnalysisTestData.CreateFrame();
+                frame.TopMarkers = new[]
+                {
+                    new MarkerDelta { Name = "SpikeMaker.Update()", SelfMs = 65, Calls = 1, GcAllocBytes = 2048 }
+                };
+                var options = new AIAnalysisOptions(provider.Channel, timeoutSeconds: 180);
+                using var service = new AIAnalysisService(new[] { provider }, options, () => root);
+                AIAnalysisReport report = null;
+                string error = null;
+                Assert.That(service.TryStart(AnalysisTestData.CreateRecord(), frame, TestContext.WriteLine,
+                    (result, message) => { report = result; error = message; }), Is.True);
+                var wait = Stopwatch.StartNew();
+                while (service.IsRunning && wait.Elapsed < TimeSpan.FromMinutes(7))
+                {
+                    service.ProcessCallbacks();
+                    if (service.IsRunning)
+                        Thread.Sleep(25);
+                }
+                Assert.That(service.IsRunning, Is.False, "The analysis and trace did not complete.");
+                Assert.That(error, Is.Null);
+                Assert.That(report, Is.Not.Null);
+                foreach (var reference in report.CodeReferences)
+                    TestContext.WriteLine($"{reference.File}:{reference.Line} {reference.Author} {reference.TraceNote}");
+                Assert.That(report.CodeReferences.Any(reference => reference.File == relativeFile && reference.Author == introducer), Is.True);
+            }
+            finally
+            {
+                HistoryTestRepository.DeleteDirectory(root);
+            }
         }
 
         private static void AnalyzeSyntheticFrameWithProjectSource(IAIProvider provider)

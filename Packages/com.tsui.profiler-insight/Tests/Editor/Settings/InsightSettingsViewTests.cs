@@ -26,7 +26,7 @@ namespace Tsui.ProfilerInsight.Tests.Settings
         {
             "enable-monitoring", "detection-mode", "fixed-threshold", "dynamic-multiplier", "target-frame-rate",
             "baseline-window", "minimum-baseline-frames", "maximum-segment-frames", "data-directory", "max-records",
-            "max-sessions", "default-channel", "request-timeout", "report-language", "source-access",
+            "max-sessions", "default-channel", "request-timeout", "report-language", "source-access", "trace-authors",
             "claude-path", "claude-model", "claude-custom-model", "claude-effort",
             "codex-path", "codex-model", "codex-custom-model", "codex-effort",
             "deepseek-api-key", "deepseek-model", "deepseek-custom-model", "deepseek-effort", "deepseek-key-env",
@@ -252,6 +252,45 @@ namespace Tsui.ProfilerInsight.Tests.Settings
             {
                 InsightTestWindow.CloseAndForget(window);
             }
+        }
+
+        [Test]
+        public void TraceAuthorsDefaultsToEnabledAndSavesWithSourceAccessDependency()
+        {
+            var settings = new InsightSettingsValues();
+            var saves = 0;
+            using var view = Create(settings, () => saves++, () => { });
+            var window = ScriptableObject.CreateInstance<InsightTestWindow>();
+            try
+            {
+                window.ShowUtility();
+                window.rootVisualElement.Add(view.Element);
+                var source = view.Element.Q<Toggle>("source-access");
+                var trace = view.Element.Q<Toggle>("trace-authors");
+                Assert.That(trace.value, Is.True);
+                Assert.That(trace.enabledSelf, Is.True);
+                Assert.That(settings.GetAIAnalysisOptions().TraceAuthors, Is.True);
+
+                trace.value = false;
+                Assert.That(settings.aiTraceAuthors, Is.False);
+                Assert.That(saves, Is.EqualTo(1));
+                var restored = JsonUtility.FromJson<InsightSettingsValues>(JsonUtility.ToJson(settings));
+                Assert.That(restored.GetAIAnalysisOptions().TraceAuthors, Is.False);
+
+                source.value = false;
+                Assert.That(trace.enabledSelf, Is.False);
+                source.value = true;
+                Assert.That(trace.enabledSelf, Is.True);
+                Assert.That(trace.value, Is.False);
+                Assert.That(saves, Is.EqualTo(3));
+            }
+            finally
+            {
+                InsightTestWindow.CloseAndForget(window);
+            }
+
+            using var disabled = Create(new InsightSettingsValues { aiSourceAccess = false }, () => { }, () => { });
+            Assert.That(disabled.Element.Q<Toggle>("trace-authors").enabledSelf, Is.False);
         }
 
         [Test]

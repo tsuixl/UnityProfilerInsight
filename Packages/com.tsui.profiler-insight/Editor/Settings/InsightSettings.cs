@@ -31,6 +31,7 @@ namespace Tsui.ProfilerInsight.Settings
         [SerializeField] private string codexEffort = string.Empty;
         [SerializeField] private int aiRequestTimeoutSeconds = AIAnalysisOptions.DefaultTimeoutSeconds;
         [SerializeField] private bool aiSourceAccess = true;
+        [SerializeField] private bool aiTraceAuthors = true;
         [SerializeField] private string deepSeekModel = OpenAICompatibleProvider.DefaultDeepSeekModel;
         [SerializeField] private string deepSeekEffort = string.Empty;
         [SerializeField] private string deepSeekKeyEnvironmentVariable;
@@ -74,6 +75,7 @@ namespace Tsui.ProfilerInsight.Settings
         public string codexEffort = string.Empty;
         public int aiRequestTimeoutSeconds = AIAnalysisOptions.DefaultTimeoutSeconds;
         public bool aiSourceAccess = true;
+        public bool aiTraceAuthors = true;
         public string deepSeekModel = OpenAICompatibleProvider.DefaultDeepSeekModel;
         public string deepSeekEffort = string.Empty;
         public string deepSeekKeyEnvironmentVariable;
@@ -90,7 +92,7 @@ namespace Tsui.ProfilerInsight.Settings
         {
             return new AIAnalysisOptions(defaultAIChannel, claudeModel, codexModel, aiRequestTimeoutSeconds,
                 DeepSeekModel, openAICompatibleModel, reportLanguage, claudeEffort, codexEffort, deepSeekEffort,
-                openAICompatibleEffort, aiSourceAccess);
+                openAICompatibleEffort, aiSourceAccess, aiTraceAuthors);
         }
         public DetectionSettings GetDetectionSettings()
         {

@@ -134,16 +134,28 @@ namespace Tsui.ProfilerInsight.UI.Views
                 (int)settings.reportLanguage, index => settings.reportLanguage = (AIReportLanguage)index);
 
             var sourceAccess = new Toggle { name = "source-access", value = settings.aiSourceAccess };
+            var traceAuthors = new Toggle { name = "trace-authors", value = settings.aiTraceAuthors };
+            traceAuthors.SetEnabled(settings.aiSourceAccess);
             sourceAccess.RegisterValueChangedCallback(change =>
             {
                 if (change.target != sourceAccess)
                     return;
-                Change(() => settings.aiSourceAccess = change.newValue);
+                Change(() => settings.aiSourceAccess = change.newValue, () => traceAuthors.SetEnabled(change.newValue));
             });
             AddField(section, "Read Project Source", sourceAccess);
             ((INotifyValueChanged<string>)AddHint(section)).SetValueWithoutNotify(
                 "Lets the AI read files in this project (scripts, shaders, settings, and package sources) so it can point to specific code and propose fixes. " +
                 "File contents it reads are sent to the selected AI provider. Turn this off to send only profiling statistics and marker names.");
+
+            traceAuthors.RegisterValueChangedCallback(change =>
+            {
+                if (change.target == traceAuthors)
+                    Change(() => settings.aiTraceAuthors = change.newValue);
+            });
+            AddField(section, "Trace Authors", traceAuthors);
+            ((INotifyValueChanged<string>)AddHint(section)).SetValueWithoutNotify(
+                "Sends the commit authors, messages, and diffs of the reported code to the AI provider to find who introduced the problem. " +
+                "Requires Read Project Source and adds one more AI request per analysis.");
 
             var heading = new VisualElement();
             heading.AddToClassList("insight-settings__channels-heading");
