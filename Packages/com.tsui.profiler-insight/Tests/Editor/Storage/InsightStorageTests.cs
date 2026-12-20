@@ -3,6 +3,7 @@ using System.Collections.Generic;
 using System.Globalization;
 using System.IO;
 using System.Linq;
+using System.Text;
 using NUnit.Framework;
 using Tsui.ProfilerInsight.AI;
 using Tsui.ProfilerInsight.Models;
@@ -88,6 +89,7 @@ namespace Tsui.ProfilerInsight.Tests.Storage
                 writer.WriteSession(session);
             }
 
+            Assert.That(File.ReadAllBytes(Path.Combine(sessionDirectory, "7.pinsight"))[5], Is.EqualTo(2));
             using var reader = new InsightStorage(root, warnings.Add);
             var restoredSession = reader.ReadSession(SessionId);
             Assert.That(restoredSession, Is.Not.Null);
@@ -123,6 +125,7 @@ namespace Tsui.ProfilerInsight.Tests.Storage
             Assert.That(marker.SelfMs, Is.EqualTo(12.5));
             Assert.That(marker.BaselineSelfMs, Is.EqualTo(2.25));
             Assert.That(marker.Calls, Is.EqualTo(4));
+            Assert.That(marker.GcAllocBytes, Is.EqualTo(frame.TopMarkers.Single().GcAllocBytes));
             var nodes = analysis.Roots;
             for (var index = 1; index <= depth; index++)
             {
@@ -137,6 +140,64 @@ namespace Tsui.ProfilerInsight.Tests.Storage
 
             Assert.That(nodes, Is.Empty);
             Assert.That(warnings, Is.Empty);
+        }
+
+        [Test]
+        public void VersionOneSnapshotReadsMarkersWithZeroGcAllocation()
+        {
+            const string name = "Legacy marker";
+            using var stream = new MemoryStream();
+            using var writer = new BinaryWriter(stream);
+            writer.Write(0x534E4950u);
+            writer.Write((byte)2); // 快照类型
+            writer.Write((byte)1); // 格式版本
+            writer.Write(3L); // 帧号
+            writer.Write(64.25); // 帧耗时
+            writer.Write(9.25); // EditorLoop 耗时
+            writer.Write(16.25); // 基线
+            writer.Write(true); // 有基线
+            writer.Write(128L); // 帧 GC 分配
+            writer.Write(false); // 采集未截断
+            writer.Write(1); // 名称数量
+            var nameBytes = Encoding.UTF8.GetBytes(name);
+            writer.Write(nameBytes.Length);
+            writer.Write(nameBytes);
+            writer.Write(1); // Marker 数量
+            writer.Write(0); // 名称索引
+            writer.Write(12.5); // Self 耗时
+            writer.Write(2.25); // 基线 Self 耗时
+            writer.Write(4); // Calls
+            writer.Write(0); // 调用树根节点数量
+            writer.Flush();
+            stream.Position = 0;
+            using var reader = new BinaryReader(stream);
+
+            var frame = InsightBinaryFormat.ReadSnapshot(reader);
+
+            Assert.That(frame.GcAllocBytes, Is.EqualTo(128));
+            Assert.That(frame.Roots, Is.Empty);
+            var marker = frame.TopMarkers.Single();
+            Assert.That(marker.Name, Is.EqualTo(name));
+            Assert.That(marker.SelfMs, Is.EqualTo(12.5));
+            Assert.That(marker.BaselineSelfMs, Is.EqualTo(2.25));
+            Assert.That(marker.Calls, Is.EqualTo(4));
+            Assert.That(marker.GcAllocBytes, Is.Zero);
+        }
+
+        [Test]
+        public void SnapshotWithNegativeMarkerGcAllocationIsRejected()
+        {
+            var bytes = InsightBinaryFormat.WriteSnapshot(CreateAnalysis(0));
+            using var stream = new MemoryStream(bytes);
+            using var writer = new BinaryWriter(stream);
+            stream.Position = bytes.Length - sizeof(int) - sizeof(long);
+            writer.Write(-1L);
+            writer.Flush();
+            stream.Position = 0;
+            using var reader = new BinaryReader(stream);
+
+            Assert.That(Assert.Throws<InvalidDataException>(() => InsightBinaryFormat.ReadSnapshot(reader)).Message,
+                Does.Contain("Invalid marker GC allocation"));
         }
 
         [TestCase("magic")]
@@ -159,6 +220,11 @@ namespace Tsui.ProfilerInsight.Tests.Storage
             Assert.That(storage.ReadSession(SessionId), Is.Null);
             Assert.That(storage.ReadSnapshot(record), Is.Null);
             Assert.That(warnings.Count, Is.EqualTo(2));
+            if (corruption == "version")
+            {
+                foreach (var warning in warnings)
+                    Assert.That(warning, Does.Contain("Unsupported file format version"));
+            }
         }
 
         [Test]
@@ -269,6 +335,7 @@ namespace Tsui.ProfilerInsight.Tests.Storage
             Assert.That(parsed.analysis.frameMs, Is.EqualTo(frame.FrameMs));
             Assert.That(parsed.analysis.topMarkers.Single().name, Is.EqualTo(frame.TopMarkers.Single().Name));
             Assert.That(parsed.analysis.topMarkers.Single().selfMs, Is.EqualTo(12.5));
+            Assert.That(parsed.analysis.topMarkers.Single().gcAllocBytes, Is.EqualTo(frame.TopMarkers.Single().GcAllocBytes));
             Assert.That(parsed.analysis.roots.Single().children.Single().name, Is.EqualTo(frame.Roots.Single().Name));
         }
 
@@ -317,7 +384,7 @@ namespace Tsui.ProfilerInsight.Tests.Storage
                 BaselineMs = 16.25,
                 GcAllocBytes = 2048,
                 IsTruncated = true,
-                TopMarkers = new[] { new MarkerDelta { Name = name, SelfMs = 12.5, BaselineSelfMs = 2.25, Calls = 4 } },
+                TopMarkers = new[] { new MarkerDelta { Name = name, SelfMs = 12.5, BaselineSelfMs = 2.25, Calls = 4, GcAllocBytes = 64 } },
                 Roots = roots
             };
         }
@@ -375,6 +442,7 @@ namespace Tsui.ProfilerInsight.Tests.Storage
         {
             public string name = null;
             public double selfMs = 0;
+            public long gcAllocBytes = 0;
         }
 
         [Serializable]

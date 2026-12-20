@@ -31,7 +31,7 @@ namespace Tsui.ProfilerInsight.Storage
                 json.Append("{\"name\":");
                 WriteString(json, marker.Name);
                 json.Append(FormattableString.Invariant($",\"selfMs\":{Number(marker.SelfMs)},\"baselineSelfMs\":{Number(marker.BaselineSelfMs)}"));
-                json.Append(FormattableString.Invariant($",\"deltaMs\":{Number(marker.DeltaMs)},\"calls\":{marker.Calls}}}"));
+                json.Append(FormattableString.Invariant($",\"deltaMs\":{Number(marker.DeltaMs)},\"calls\":{marker.Calls},\"gcAllocBytes\":{marker.GcAllocBytes}}}"));
             }
 
             json.Append("],\"roots\":");

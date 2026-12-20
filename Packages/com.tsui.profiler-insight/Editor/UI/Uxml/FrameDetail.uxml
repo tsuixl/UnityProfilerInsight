@@ -30,6 +30,7 @@
                     <ui:Column name="baseline" title="Baseline ms" width="87px" min-width="77px" sortable="false" />
                     <ui:Column name="delta" title="Delta ms" width="74px" min-width="65px" sortable="false" />
                     <ui:Column name="calls" title="Calls" width="56px" min-width="44px" sortable="false" />
+                    <ui:Column name="gc" title="GC Alloc" width="74px" min-width="68px" sortable="false" />
                 </ui:Columns>
             </ui:MultiColumnListView>
         </ui:VisualElement>

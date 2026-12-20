@@ -10,10 +10,10 @@ namespace Tsui.ProfilerInsight.Analysis
         public static FrameAnalysis Analyze(FrameSnapshot target, IReadOnlyList<FrameSnapshot> references,
             double baselineMs, bool hasBaseline)
         {
-            var markers = AggregateMarkers(target.Roots);
+            var markers = AggregateMarkers(target.Roots, collectGc: true);
             if (references.Count > 0 && markers.Count > 0)
             {
-                var referenceMarkers = references.Select(reference => AggregateMarkers(reference.Roots)).ToArray();
+                var referenceMarkers = references.Select(reference => AggregateMarkers(reference.Roots, collectGc: false)).ToArray();
                 var selfTimes = new double[referenceMarkers.Length];
                 var middle = selfTimes.Length / 2;
                 foreach (var marker in markers.Values)
@@ -46,13 +46,23 @@ namespace Tsui.ProfilerInsight.Analysis
             };
         }
 
-        private static Dictionary<string, MarkerDelta> AggregateMarkers(IReadOnlyList<SampleNode> roots)
+        private static Dictionary<string, MarkerDelta> AggregateMarkers(IReadOnlyList<SampleNode> roots, bool collectGc)
         {
             var markers = new Dictionary<string, MarkerDelta>(StringComparer.Ordinal);
-            var pending = new Stack<SampleNode>(roots);
+            var activeNames = collectGc ? new HashSet<string>(StringComparer.Ordinal) : null;
+            var pending = new Stack<(SampleNode Sample, bool IsExit)>();
+            foreach (var root in roots)
+                pending.Push((root, false));
+
             while (pending.Count > 0)
             {
-                var sample = pending.Pop();
+                var (sample, isExit) = pending.Pop();
+                if (isExit)
+                {
+                    activeNames.Remove(sample.Name);
+                    continue;
+                }
+
                 if (!markers.TryGetValue(sample.Name, out var marker))
                 {
                     marker = new MarkerDelta { Name = sample.Name };
@@ -61,8 +71,15 @@ namespace Tsui.ProfilerInsight.Analysis
 
                 marker.SelfMs += sample.SelfMs;
                 marker.Calls += sample.Calls;
+                // 最外层同名节点已包含子节点的 GC 分配，离开其子树后再移除名称。
+                if (activeNames?.Add(sample.Name) == true)
+                {
+                    marker.GcAllocBytes += sample.GcAllocBytes;
+                    pending.Push((sample, true));
+                }
+
                 foreach (var child in sample.Children)
-                    pending.Push(child);
+                    pending.Push((child, false));
             }
 
             return markers;

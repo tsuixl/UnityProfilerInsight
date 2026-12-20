@@ -216,12 +216,14 @@ namespace Tsui.ProfilerInsight.Tests.Preview
                 params SampleNode[] children)
             {
                 var scaledSelfMs = selfMs * scale;
+                var gcAllocBytes = bytes + children.Sum(child => child.GcAllocBytes);
                 markers.Add(new MarkerDelta
                 {
                     Name = name,
                     SelfMs = scaledSelfMs,
                     BaselineSelfMs = baselineSelfMs,
-                    Calls = calls
+                    Calls = calls,
+                    GcAllocBytes = gcAllocBytes
                 });
 
                 return new SampleNode
@@ -230,7 +232,7 @@ namespace Tsui.ProfilerInsight.Tests.Preview
                     TotalMs = scaledSelfMs + children.Sum(child => child.TotalMs),
                     SelfMs = scaledSelfMs,
                     Calls = calls,
-                    GcAllocBytes = bytes + children.Sum(child => child.GcAllocBytes),
+                    GcAllocBytes = gcAllocBytes,
                     Children = children
                 };
             }

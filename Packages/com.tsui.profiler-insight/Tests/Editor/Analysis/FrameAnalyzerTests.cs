@@ -15,15 +15,15 @@ namespace Tsui.ProfilerInsight.Tests.Analysis
             {
                 Roots = new[]
                 {
-                    Sample("First branch", 0, 1, Sample("Repeated", 3, 2), Sample("Target only", 6, 1)),
-                    Sample("Second branch", 0, 1, Sample("Repeated", 5, 4), Sample("Faster", 1, 1))
+                    Sample("First branch", 0, 1, 128, Sample("Repeated", 3, 2, 128), Sample("Target only", 6, 1)),
+                    Sample("Second branch", 0, 1, 256, Sample("Repeated", 5, 4, 256), Sample("Faster", 1, 1))
                 }
             };
             var reference = new FrameSnapshot
             {
                 Roots = new[]
                 {
-                    Sample("First branch", 0, 1, Sample("Repeated", 1, 1)),
+                    Sample("First branch", 0, 1, 512, Sample("Repeated", 1, 1, 512)),
                     Sample("Second branch", 0, 1, Sample("Repeated", 2, 1), Sample("Faster", 4, 1),
                         Sample("Reference only", 2, 1))
                 }
@@ -38,8 +38,33 @@ namespace Tsui.ProfilerInsight.Tests.Analysis
             var repeated = analysis.TopMarkers.Single(marker => marker.Name == "Repeated");
             Assert.That(repeated.SelfMs, Is.EqualTo(8));
             Assert.That(repeated.Calls, Is.EqualTo(6));
+            Assert.That(repeated.GcAllocBytes, Is.EqualTo(384));
             Assert.That(repeated.BaselineSelfMs, Is.EqualTo(3));
             Assert.That(repeated.DeltaMs, Is.EqualTo(5));
+        }
+
+        [Test]
+        public void NestedMarkersOnlyCountGcForTheOutermostOccurrenceOfEachName()
+        {
+            var target = new FrameSnapshot
+            {
+                Roots = new[]
+                {
+                    Sample("A", 3, 1, 128,
+                        Sample("A", 2, 2, 16),
+                        Sample("B", 1, 1, 64,
+                            Sample("A", 4, 3, 32))),
+                    Sample("A", 5, 4, 256)
+                }
+            };
+
+            var analysis = FrameAnalyzer.Analyze(target, Array.Empty<FrameSnapshot>(), 0, false);
+
+            var recursiveMarker = analysis.TopMarkers.Single(marker => marker.Name == "A");
+            Assert.That(recursiveMarker.GcAllocBytes, Is.EqualTo(384));
+            Assert.That(recursiveMarker.SelfMs, Is.EqualTo(14));
+            Assert.That(recursiveMarker.Calls, Is.EqualTo(10));
+            Assert.That(analysis.TopMarkers.Single(marker => marker.Name == "B").GcAllocBytes, Is.EqualTo(64));
         }
 
         [TestCase(new double[] { 80, 2, 5 }, 5d)]
@@ -108,7 +133,12 @@ namespace Tsui.ProfilerInsight.Tests.Analysis
 
         private static SampleNode Sample(string name, double selfMs, int calls, params SampleNode[] children)
         {
-            return new SampleNode { Name = name, SelfMs = selfMs, Calls = calls, Children = children };
+            return Sample(name, selfMs, calls, 0, children);
+        }
+
+        private static SampleNode Sample(string name, double selfMs, int calls, long gcAllocBytes, params SampleNode[] children)
+        {
+            return new SampleNode { Name = name, SelfMs = selfMs, Calls = calls, GcAllocBytes = gcAllocBytes, Children = children };
         }
     }
 }

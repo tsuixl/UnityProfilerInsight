@@ -10,7 +10,8 @@ namespace Tsui.ProfilerInsight.Storage
     {
         internal const int MaxFileBytes = 64 * 1024 * 1024;
         private const uint Magic = 0x534E4950; // PINS
-        private const byte Version = 1;
+        private const byte LegacyVersion = 1;
+        private const byte Version = 2;
         private const byte SessionType = 1;
         private const byte SnapshotType = 2;
         private const byte ReportType = 3;
@@ -19,7 +20,8 @@ namespace Tsui.ProfilerInsight.Storage
         // 采集与界面都使用有限深度的调用树。
         private const int MaxDepth = 256;
         private const int RecordBytes = 62;
-        private const int MarkerBytes = 24;
+        private const int LegacyMarkerBytes = 24;
+        private const int MarkerBytes = LegacyMarkerBytes + sizeof(long);
         private const int NodeBytes = 36;
         private static readonly Encoding Utf8 = new UTF8Encoding(false, true);
 
@@ -147,6 +149,7 @@ namespace Tsui.ProfilerInsight.Storage
                     writer.Write(marker.SelfMs);
                     writer.Write(marker.BaselineSelfMs);
                     writer.Write(marker.Calls);
+                    writer.Write(marker.GcAllocBytes);
                 }
 
                 WriteNodes(writer, frame.Roots, indices);
@@ -155,7 +158,7 @@ namespace Tsui.ProfilerInsight.Storage
 
         public static FrameAnalysis ReadSnapshot(BinaryReader reader)
         {
-            ReadHeader(reader, SnapshotType);
+            var version = ReadHeader(reader, SnapshotType);
             var frame = new FrameAnalysis
             {
                 FrameIndex = reader.ReadInt64(),
@@ -170,7 +173,8 @@ namespace Tsui.ProfilerInsight.Storage
             for (var index = 0; index < names.Length; index++)
                 names[index] = ReadString(reader, MaxMarkerNameBytes);
 
-            var markers = new MarkerDelta[ReadCount(reader, MaxNodes, MarkerBytes)];
+            var hasMarkerGc = version == Version;
+            var markers = new MarkerDelta[ReadCount(reader, MaxNodes, hasMarkerGc ? MarkerBytes : LegacyMarkerBytes)];
             for (var index = 0; index < markers.Length; index++)
             {
                 markers[index] = new MarkerDelta
@@ -178,8 +182,11 @@ namespace Tsui.ProfilerInsight.Storage
                     Name = ReadName(reader, names),
                     SelfMs = ReadNumber(reader),
                     BaselineSelfMs = ReadNumber(reader),
-                    Calls = reader.ReadInt32()
+                    Calls = reader.ReadInt32(),
+                    GcAllocBytes = hasMarkerGc ? reader.ReadInt64() : 0
                 };
+                if (markers[index].GcAllocBytes < 0)
+                    throw new InvalidDataException("Invalid marker GC allocation.");
             }
 
             frame.TopMarkers = markers;
@@ -266,12 +273,14 @@ namespace Tsui.ProfilerInsight.Storage
             return stream.ToArray();
         }
 
-        private static void ReadHeader(BinaryReader reader, byte expectedType)
+        private static byte ReadHeader(BinaryReader reader, byte expectedType)
         {
             if (reader.ReadUInt32() != Magic || reader.ReadByte() != expectedType)
                 throw new InvalidDataException("Invalid file signature or type.");
-            if (reader.ReadByte() != Version)
+            var version = reader.ReadByte();
+            if (version != LegacyVersion && version != Version)
                 throw new InvalidDataException("Unsupported file format version.");
+            return version;
         }
 
         private static void WriteString(BinaryWriter writer, string value)

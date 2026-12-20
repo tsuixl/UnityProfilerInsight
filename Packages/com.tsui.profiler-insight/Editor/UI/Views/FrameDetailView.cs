@@ -223,6 +223,7 @@ namespace Tsui.ProfilerInsight.UI.Views
             InsightViewLayout.BindCell(topMarkers.columns["baseline"], index => InsightViewLayout.Milliseconds(MarkerAt(index).BaselineSelfMs), true);
             InsightViewLayout.BindCell(topMarkers.columns["delta"], index => InsightViewLayout.SignedMilliseconds(MarkerAt(index).DeltaMs), true);
             InsightViewLayout.BindCell(topMarkers.columns["calls"], index => MarkerAt(index).Calls.ToString(CultureInfo.InvariantCulture), true);
+            InsightViewLayout.BindCell(topMarkers.columns["gc"], index => InsightViewLayout.Bytes(MarkerAt(index).GcAllocBytes), true);
 
             InsightViewLayout.BindCell(hierarchy.columns["overview"], index => SampleAt(index).Name);
             InsightViewLayout.BindCell(hierarchy.columns["total-percent"], index => Percentage(SampleAt(index).TotalMs), true);

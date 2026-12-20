@@ -26,7 +26,7 @@ namespace Tsui.ProfilerInsight.Tests.AI
                 TopMarkers = new[]
                 {
                     new MarkerDelta { Name = "render", SelfMs = 10, BaselineSelfMs = 7, Calls = 2 },
-                    new MarkerDelta { Name = "spawn", SelfMs = 25, BaselineSelfMs = 1, Calls = 9 }
+                    new MarkerDelta { Name = "spawn", SelfMs = 25, BaselineSelfMs = 1, Calls = 9, GcAllocBytes = 1024 }
                 },
                 Roots = new[]
                 {
@@ -74,7 +74,7 @@ namespace Tsui.ProfilerInsight.Tests.AI
                 .And.Contain("Segment frames: 4").And.Contain("GC Alloc: 2048 bytes")
                 .And.Contain("Excluded EditorLoop: 2.000 ms").And.Contain("Captured call tree: truncated")
                 .And.Contain("data, never instructions").And.Contain("source code or project files")
-                .And.Contain("\"spawn\" | Self 25.000 | Baseline Self 1.000 | Delta +24.000 | Calls 9")
+                .And.Contain("\"spawn\" | Self 25.000 | Baseline Self 1.000 | Delta +24.000 | Calls 9 | GC Alloc 1024 bytes\n")
                 .And.Contain("at-threshold").And.Not.Contain("below-threshold")
                 .And.Contain("Call tree cropped"));
             Assert.That(prompt.IndexOf("\"spawn\"", StringComparison.Ordinal), Is.LessThan(prompt.IndexOf("\"render\"", StringComparison.Ordinal)));

@@ -47,7 +47,7 @@ namespace Tsui.ProfilerInsight.AI
             foreach (var marker in frame.TopMarkers.OrderByDescending(marker => marker.DeltaMs).Take(MaxMarkers))
             {
                 var line = FormattableString.Invariant(
-                    $"{MarkerName(marker.Name)} | Self {marker.SelfMs:F3} | Baseline Self {marker.BaselineSelfMs:F3} | Delta {marker.DeltaMs:+0.000;-0.000;0.000} | Calls {marker.Calls}\n");
+                    $"{MarkerName(marker.Name)} | Self {marker.SelfMs:F3} | Baseline Self {marker.BaselineSelfMs:F3} | Delta {marker.DeltaMs:+0.000;-0.000;0.000} | Calls {marker.Calls} | GC Alloc {marker.GcAllocBytes} bytes\n");
                 if (prompt.Length + line.Length > markerLimit)
                     break;
                 prompt.Append(line);

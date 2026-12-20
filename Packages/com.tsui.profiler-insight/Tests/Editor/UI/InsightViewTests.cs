@@ -115,6 +115,30 @@ namespace Tsui.ProfilerInsight.Tests.UI
         }
 
         [Test]
+        public void TopMarkersShowsFormattedGcAllocationInTheLastColumn()
+        {
+            var data = new MockInsightDataProvider();
+            using var root = CreateRoot(data);
+            var detail = root.CaptureDetail;
+            var markers = detail.Element.Q<MultiColumnListView>("top-markers");
+            detail.ToggleMarkerCount();
+
+            var column = markers.columns.Last();
+            Assert.That(column.name, Is.EqualTo("gc"));
+            Assert.That(column.title, Is.EqualTo("GC Alloc"));
+            Assert.That(column.sortable, Is.False);
+
+            var names = markers.itemsSource.Cast<MarkerDelta>().Select(marker => marker.Name).ToList();
+            var cell = (Label)column.makeCell();
+            column.bindCell(cell, names.IndexOf("Object.Instantiate"));
+            Assert.That(cell.text, Is.EqualTo("1.1 MB"));
+            Assert.That(cell.ClassListContains("insight-number"), Is.True);
+
+            column.bindCell(cell, names.IndexOf("Physics.Raycast"));
+            Assert.That(cell.text, Is.EqualTo("0 B"));
+        }
+
+        [Test]
         public void RequestingAnalysisShowsAndRemembersReport()
         {
             var data = new MockInsightDataProvider();

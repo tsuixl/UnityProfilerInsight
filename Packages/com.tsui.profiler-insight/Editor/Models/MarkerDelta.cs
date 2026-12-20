@@ -7,5 +7,6 @@ namespace Tsui.ProfilerInsight.Models
         public double BaselineSelfMs { get; set; }
         public double DeltaMs => SelfMs - BaselineSelfMs;
         public int Calls { get; set; }
+        public long GcAllocBytes { get; set; }
     }
 }
