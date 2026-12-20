@@ -37,7 +37,7 @@ namespace Tsui.ProfilerInsight.AI
         AIChannel Channel { get; }
         string DisplayName { get; }
         AIProviderStatus GetStatus(CancellationToken cancellation);
-        string Request(string prompt, string model, TimeSpan timeout, CancellationToken cancellation);
+        string Request(string prompt, string model, string effort, TimeSpan timeout, CancellationToken cancellation);
     }
 
     internal sealed class AIProviderException : Exception

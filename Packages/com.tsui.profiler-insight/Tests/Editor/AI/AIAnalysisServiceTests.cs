@@ -21,14 +21,14 @@ namespace Tsui.ProfilerInsight.Tests.AI
         public string DisplayName => Channel.ToString();
         public Func<CancellationToken, AIProviderStatus> Status { get; set; } =
             _ => new AIProviderStatus(AIAvailability.Available, "Ready");
-        public Func<string, string, TimeSpan, CancellationToken, string> Analyze { get; set; } =
-            (_, _, _, _) => AnalysisTestData.ValidReport;
+        public Func<string, string, string, TimeSpan, CancellationToken, string> Analyze { get; set; } =
+            (_, _, _, _, _) => AnalysisTestData.ValidReport;
 
         public AIProviderStatus GetStatus(CancellationToken cancellation) => Status(cancellation);
 
-        public string Request(string prompt, string model, TimeSpan timeout, CancellationToken cancellation)
+        public string Request(string prompt, string model, string effort, TimeSpan timeout, CancellationToken cancellation)
         {
-            return Analyze(prompt, model, timeout, cancellation);
+            return Analyze(prompt, model, effort, timeout, cancellation);
         }
     }
 
@@ -46,7 +46,7 @@ namespace Tsui.ProfilerInsight.Tests.AI
                     calls.Add("Claude status");
                     return new AIProviderStatus(claudeAvailable ? AIAvailability.Available : AIAvailability.NotSignedIn, "Sign in");
                 },
-                Analyze = (_, model, timeout, _) =>
+                Analyze = (_, model, _, timeout, _) =>
                 {
                     calls.Add($"Claude {model} {timeout.TotalSeconds:0}");
                     return AnalysisTestData.ValidReport;
@@ -59,7 +59,7 @@ namespace Tsui.ProfilerInsight.Tests.AI
                     calls.Add("Codex status");
                     return new AIProviderStatus(AIAvailability.Available, "Ready");
                 },
-                Analyze = (_, model, timeout, _) =>
+                Analyze = (_, model, _, timeout, _) =>
                 {
                     calls.Add($"Codex {model} {timeout.TotalSeconds:0}");
                     return AnalysisTestData.ValidReport;
@@ -79,6 +79,42 @@ namespace Tsui.ProfilerInsight.Tests.AI
             Assert.That(report.ProviderName, Is.EqualTo(claudeAvailable ? claude.DisplayName : codex.DisplayName));
             Assert.That(report.ModelName, Is.EqualTo(claudeAvailable ? "ClaudeModel" : "CodexModel"));
             Assert.That(report.GeneratedAtUtc.Kind, Is.EqualTo(DateTimeKind.Utc));
+        }
+
+        [TestCase(AIChannel.ClaudeCli, " opus ", "high", "opus (high)")]
+        [TestCase(AIChannel.CodexCli, null, "xhigh", "CLI default (xhigh)")]
+        [TestCase(AIChannel.DeepSeek, "deepseek-flash", "max", "deepseek-flash (max)")]
+        [TestCase(AIChannel.OpenAICompatible, "custom", null, "custom")]
+        public void UsesTheSelectedChannelsEffortAndRecordsItInTheReport(
+            AIChannel channel, string model, string expectedEffort, string reportModel)
+        {
+            var settings = new InsightSettingsValues
+            {
+                defaultAIChannel = channel,
+                claudeModel = model,
+                codexModel = model,
+                deepSeekModel = model,
+                openAICompatibleModel = model,
+                claudeEffort = " high ",
+                codexEffort = " xhigh ",
+                deepSeekEffort = " max ",
+                openAICompatibleEffort = " \t "
+            };
+            string receivedEffort = null;
+            var provider = new TestAIProvider(channel)
+            {
+                Analyze = (_, _, effort, _, _) =>
+                {
+                    receivedEffort = effort;
+                    return AnalysisTestData.ValidReport;
+                }
+            };
+            using var service = new AIAnalysisService(new[] { provider }, settings.GetAIAnalysisOptions());
+
+            var report = Complete(service);
+
+            Assert.That(receivedEffort, Is.EqualTo(expectedEffort));
+            Assert.That(report.ModelName, Is.EqualTo(reportModel));
         }
 
         [Test]
@@ -213,7 +249,7 @@ namespace Tsui.ProfilerInsight.Tests.AI
             var progressThread = 0;
             var fake = new TestAIProvider
             {
-                Analyze = (_, _, _, _) =>
+                Analyze = (_, _, _, _, _) =>
                 {
                     workerThread = Thread.CurrentThread.ManagedThreadId;
                     workerEntered.Set();
@@ -244,7 +280,7 @@ namespace Tsui.ProfilerInsight.Tests.AI
             using var workerCanceled = new ManualResetEventSlim();
             var fake = new TestAIProvider
             {
-                Analyze = (_, _, _, token) =>
+                Analyze = (_, _, _, _, token) =>
                 {
                     workerEntered.Set();
                     if (token.WaitHandle.WaitOne(TimeSpan.FromSeconds(5)))

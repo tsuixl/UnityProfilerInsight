@@ -1,5 +1,6 @@
 using System;
 using System.Collections.Generic;
+using System.Linq;
 using System.Net;
 using System.Threading;
 using NUnit.Framework;
@@ -48,7 +49,7 @@ namespace Tsui.ProfilerInsight.Tests.AI
             var http = new FakeHttpTransport { Respond = () => new HttpResult(200, FakeHttpTransport.Completion(AnalysisTestData.ValidReport)) };
             var provider = Create(http, baseUrl);
 
-            var report = provider.Request(prompt, model, Timeout, CancellationToken.None);
+            var report = provider.Request(prompt, model, null, Timeout, CancellationToken.None);
 
             Assert.That(report, Is.EqualTo(AnalysisTestData.ValidReport));
             var request = http.Requests[0];
@@ -59,7 +60,8 @@ namespace Tsui.ProfilerInsight.Tests.AI
             Assert.That(request.Body, Does.Not.Contain(FakeKey));
             var fields = JsonFields.ReadObject(request.Body);
             Assert.That(fields["stream"], Is.EqualTo("false"));
-            Assert.That(fields["max_tokens"], Is.EqualTo("4096"));
+            Assert.That(fields.ContainsKey("max_tokens"), Is.False);
+            Assert.That(fields.ContainsKey("reasoning_effort"), Is.False);
             Assert.That(JsonFields.ReadObject(fields["response_format"])["type"], Is.EqualTo("\"json_object\""));
             var decoded = JsonUtility.FromJson<RequestFields>(request.Body);
             Assert.That(decoded.model, Is.EqualTo(model));
@@ -77,7 +79,7 @@ namespace Tsui.ProfilerInsight.Tests.AI
             var provider = new OpenAICompatibleProvider(AIChannel.DeepSeek, http, null, "", new ResolvedApiKey(FakeKey));
 
             Assert.That(provider.GetStatus(CancellationToken.None).Availability, Is.EqualTo(AIAvailability.Available));
-            provider.Request("JSON please", null, Timeout, CancellationToken.None);
+            provider.Request("JSON please", null, null, Timeout, CancellationToken.None);
 
             Assert.That(http.Requests[0].Url, Is.EqualTo("https://api.deepseek.com/chat/completions"));
             Assert.That(JsonUtility.FromJson<RequestFields>(http.Requests[0].Body).model, Is.EqualTo("deepseek-flash"));
@@ -93,13 +95,45 @@ namespace Tsui.ProfilerInsight.Tests.AI
             });
             var http = new FakeHttpTransport { Respond = results.Dequeue };
 
-            Assert.That(Create(http).Request("JSON please", null, Timeout, CancellationToken.None),
+            Assert.That(Create(http).Request("JSON please", null, "low", Timeout, CancellationToken.None),
                 Is.EqualTo(AnalysisTestData.ValidReport));
             Assert.That(http.Requests, Has.Count.EqualTo(2));
             var initial = JsonFields.ReadObject(http.Requests[0].Body);
+            Assert.That(initial["reasoning_effort"], Is.EqualTo("\"low\""));
+            Assert.That(initial.ContainsKey("max_tokens"), Is.False);
             Assert.That(initial.Remove("response_format"), Is.True);
             Assert.That(JsonFields.ReadObject(http.Requests[1].Body), Is.EqualTo(initial));
             Assert.That(http.Requests[1].Timeout, Is.LessThanOrEqualTo(http.Requests[0].Timeout));
+        }
+
+        [TestCase("REASONING_EFFORT")]
+        [TestCase("response_format and reasoning_\\u0065ffort")]
+        public void ReasoningEffortRejectionTakesPriorityAndDoesNotRetry(string rejectedFields)
+        {
+            var http = new FakeHttpTransport { Respond = () => new HttpResult(400, rejectedFields + " " + FakeKey) };
+            var provider = Create(http);
+
+            var error = Assert.Throws<AIProviderException>(() =>
+                provider.Request("JSON please", null, "low", Timeout, CancellationToken.None));
+
+            Assert.That(error.Message, Is.EqualTo(
+                "OpenAI Compatible API rejected the reasoning effort. Set Reasoning Effort to Default for this model."));
+            Assert.That(http.Requests, Has.Count.EqualTo(1));
+        }
+
+        [TestCase("low;")]
+        [TestCase("LOW")]
+        [TestCase("l\u00f6w")]
+        public void InvalidEffortIsRejectedBeforeSendingTheRequest(string effort)
+        {
+            var http = new FakeHttpTransport();
+            var provider = Create(http);
+
+            var error = Assert.Throws<AIProviderException>(() =>
+                provider.Request("JSON please", null, effort, Timeout, CancellationToken.None));
+
+            Assert.That(error.Message, Is.EqualTo("The configured reasoning effort is invalid."));
+            Assert.That(http.Requests, Is.Empty);
         }
 
         [Test]
@@ -154,7 +188,7 @@ namespace Tsui.ProfilerInsight.Tests.AI
                 }
             };
             var error = Assert.Throws<OperationCanceledException>(() =>
-                Create(http).Request("JSON please", null, Timeout, cancellation.Token));
+                Create(http).Request("JSON please", null, null, Timeout, cancellation.Token));
             Assert.That(error.Message, Does.Contain("cancelled").And.Not.Contain(FakeKey));
             Assert.That(error.CancellationToken, Is.EqualTo(cancellation.Token));
         }
@@ -186,9 +220,9 @@ namespace Tsui.ProfilerInsight.Tests.AI
         public void FetchesModelIdsWithoutRequiringASelectedModel()
         {
             var http = new FakeHttpTransport { Respond = () => new HttpResult(200, "{\"data\":[{\"id\":\"test-a\"},{\"id\":\"test-\\u0062\",\"extra\":1}]}") };
-            var models = Create(http, "https://example.invalid/v1/", model: null).FetchModels(Timeout, CancellationToken.None);
+            var catalog = Create(http, "https://example.invalid/v1/", model: null).FetchModels(Timeout, CancellationToken.None);
 
-            Assert.That(models, Is.EqualTo(new[] { "test-a", "test-b" }));
+            Assert.That(catalog.Models.Select(model => model.Id), Is.EqualTo(new[] { "test-a", "test-b" }));
             var request = http.Requests[0];
             Assert.That(request.Url, Is.EqualTo("https://example.invalid/v1/models"));
             Assert.That(request.Method, Is.EqualTo("GET"));
@@ -196,16 +230,33 @@ namespace Tsui.ProfilerInsight.Tests.AI
             Assert.That(request.Body, Is.Null);
         }
 
+        [TestCase(AIChannel.DeepSeek, "none,low,high,max")]
+        [TestCase(AIChannel.OpenAICompatible, "low,medium,high")]
+        public void ModelCatalogProvidesChannelEffortsWithoutAssumingModelSupport(AIChannel channel, string efforts)
+        {
+            var http = new FakeHttpTransport { Respond = () => new HttpResult(200, "{\"data\":[{\"id\":\"test-model\"}]}") };
+            IAIModelCatalogSource provider = new OpenAICompatibleProvider(channel, http, "https://example.invalid/v1",
+                null, new ResolvedApiKey(FakeKey));
+
+            var catalog = provider.FetchModels(Timeout, CancellationToken.None);
+
+            Assert.That(provider.Efforts, Is.EqualTo(efforts.Split(',')));
+            var model = catalog.Models.Single();
+            Assert.That(model.DefaultEffort, Is.Null);
+            Assert.That(model.Efforts, Is.Empty);
+        }
+
         [Test]
         public void ParsesAnEmptyModelList()
         {
             var http = new FakeHttpTransport { Respond = () => new HttpResult(200, "{\"data\":[]}") };
-            Assert.That(Create(http).FetchModels(Timeout, CancellationToken.None), Is.Empty);
+            Assert.That(Create(http).FetchModels(Timeout, CancellationToken.None).Models, Is.Empty);
         }
 
         [TestCase("{\"data\":{}}")]
         [TestCase("{\"data\":[{\"id\":123}]}")]
         [TestCase("{\"data\":[{}]}")]
+        [TestCase("{\"data\":[{\"id\":\"" + FakeKey + "\"}]}")]
         [TestCase("{}")]
         public void MalformedModelListsReturnAnError(string body)
         {
@@ -237,7 +288,7 @@ namespace Tsui.ProfilerInsight.Tests.AI
 
         private static void AssertSafeError(OpenAICompatibleProvider provider, string expected)
         {
-            var error = Assert.Throws<AIProviderException>(() => provider.Request("JSON please", null, Timeout, CancellationToken.None));
+            var error = Assert.Throws<AIProviderException>(() => provider.Request("JSON please", null, null, Timeout, CancellationToken.None));
             Assert.That(error.Message, Does.Contain(expected).And.Not.Contain(FakeKey));
             Assert.That(error.InnerException, Is.Null);
         }

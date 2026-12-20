@@ -20,11 +20,13 @@ namespace Tsui.ProfilerInsight.AI
         public string ConfigurationError { get; }
     }
 
-    internal sealed class OpenAICompatibleProvider : IAIProvider
+    internal sealed class OpenAICompatibleProvider : IAIProvider, IAIModelCatalogSource
     {
         public const string DeepSeekBaseUrl = "https://api.deepseek.com";
         public const string DefaultDeepSeekModel = "deepseek-flash";
 
+        private static readonly IReadOnlyList<string> DeepSeekEfforts = Array.AsReadOnly(new[] { "none", "low", "high", "max" });
+        private static readonly IReadOnlyList<string> OpenAICompatibleEfforts = Array.AsReadOnly(new[] { "low", "medium", "high" });
         private readonly IHttpTransport transport;
         private readonly string baseUrl;
         private readonly string model;
@@ -52,29 +54,32 @@ namespace Tsui.ProfilerInsight.AI
                 : new AIProviderStatus(AIAvailability.NotConfigured, $"{DisplayName}: {problem}");
         }
 
-        public string Request(string prompt, string model, TimeSpan timeout, CancellationToken cancellation)
+        public string Request(string prompt, string model, string effort, TimeSpan timeout, CancellationToken cancellation)
         {
             model = (model ?? this.model)?.Trim();
             RequireConfiguration(model, true, cancellation);
+            effort = CliAIProvider.ValidateEffort(effort);
             var elapsed = Stopwatch.StartNew();
             var messages = new[]
             {
                 new Message { role = "system", content = "Respond only with a JSON object matching the requested schema." },
                 new Message { role = "user", content = prompt }
             };
-            var body = JsonUtility.ToJson(new JsonCompletionRequest { model = model, messages = messages });
+            var body = SerializeCompletion(new JsonCompletionRequest { model = model, messages = messages }, effort);
             var result = Send("/chat/completions", "POST", body, timeout - elapsed.Elapsed, cancellation);
-            if (result.StatusCode == 400 && result.Body != null &&
-                JsonFields.DecodeEscapes(result.Body).IndexOf("response_format", StringComparison.OrdinalIgnoreCase) >= 0)
+            if (ReadBadRequest(result)?.IndexOf("response_format", StringComparison.OrdinalIgnoreCase) >= 0)
             {
-                body = JsonUtility.ToJson(new CompletionRequest { model = model, messages = messages });
+                body = SerializeCompletion(new CompletionRequest { model = model, messages = messages }, effort);
                 result = Send("/chat/completions", "POST", body, timeout - elapsed.Elapsed, cancellation);
+                ReadBadRequest(result);
             }
             EnsureSuccess(result);
             return ReadCompletion(result.Body);
         }
 
-        public IReadOnlyList<string> FetchModels(TimeSpan timeout, CancellationToken cancellation)
+        public IReadOnlyList<string> Efforts => Channel == AIChannel.DeepSeek ? DeepSeekEfforts : OpenAICompatibleEfforts;
+
+        public AIModelCatalog FetchModels(TimeSpan timeout, CancellationToken cancellation)
         {
             RequireConfiguration(null, false, cancellation);
             var result = Send("/models", "GET", null, timeout, cancellation);
@@ -82,7 +87,7 @@ namespace Tsui.ProfilerInsight.AI
             try
             {
                 var items = JsonFields.ReadArray(JsonFields.ReadObject(result.Body)["data"]);
-                var ids = new List<string>(items.Count);
+                var models = new List<AIModelInfo>(items.Count);
                 foreach (var item in items)
                 {
                     var rawId = JsonFields.ReadObject(item)["id"];
@@ -91,14 +96,34 @@ namespace Tsui.ProfilerInsight.AI
                     var id = JsonUtility.FromJson<ModelFields>(item)?.id;
                     if (string.IsNullOrWhiteSpace(id) || ContainsKey(id))
                         throw new FormatException();
-                    ids.Add(id);
+                    models.Add(new AIModelInfo(id));
                 }
-                return ids;
+                return new AIModelCatalog(models);
             }
             catch (Exception error) when (IsJsonError(error))
             {
                 throw new AIProviderException($"{DisplayName} returned an unexpected model list.");
             }
+        }
+
+        private static string SerializeCompletion(CompletionRequest request, string effort)
+        {
+            var body = JsonUtility.ToJson(request);
+            // 等级已校验为 ASCII 小写字母，可直接作为 JSON 字符串写入。
+            if (effort != null)
+                body = body.Substring(0, body.Length - 1) + ",\"reasoning_effort\":\"" + effort + "\"}";
+            return body;
+        }
+
+        private string ReadBadRequest(HttpResult result)
+        {
+            if (result.StatusCode != 400 || result.Body == null)
+                return null;
+
+            var error = JsonFields.DecodeEscapes(result.Body);
+            if (error.IndexOf("reasoning_effort", StringComparison.OrdinalIgnoreCase) >= 0)
+                throw new AIProviderException($"{DisplayName} rejected the reasoning effort. Set Reasoning Effort to Default for this model.");
+            return error;
         }
 
         private string ReadCompletion(string body)
@@ -222,7 +247,6 @@ namespace Tsui.ProfilerInsight.AI
             public string model;
             public Message[] messages;
             public bool stream = false;
-            public int max_tokens = 4096;
         }
 
         [Serializable]

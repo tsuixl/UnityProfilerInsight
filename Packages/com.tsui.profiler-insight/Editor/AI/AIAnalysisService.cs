@@ -12,13 +12,18 @@ namespace Tsui.ProfilerInsight.AI
     {
         public AIAnalysisOptions(AIChannel channel, string claudeModel = null, string codexModel = null,
             int timeoutSeconds = 180, string deepSeekModel = null, string openAICompatibleModel = null,
-            AIReportLanguage language = AIReportLanguage.English)
+            AIReportLanguage language = AIReportLanguage.English, string claudeEffort = null, string codexEffort = null,
+            string deepSeekEffort = null, string openAICompatibleEffort = null)
         {
             Channel = channel;
             ClaudeModel = claudeModel;
             CodexModel = codexModel;
             DeepSeekModel = deepSeekModel;
             OpenAICompatibleModel = openAICompatibleModel;
+            ClaudeEffort = claudeEffort;
+            CodexEffort = codexEffort;
+            DeepSeekEffort = deepSeekEffort;
+            OpenAICompatibleEffort = openAICompatibleEffort;
             Language = language;
             Timeout = TimeSpan.FromSeconds(timeoutSeconds > 0 ? timeoutSeconds : 180);
         }
@@ -28,6 +33,10 @@ namespace Tsui.ProfilerInsight.AI
         public string CodexModel { get; }
         public string DeepSeekModel { get; }
         public string OpenAICompatibleModel { get; }
+        public string ClaudeEffort { get; }
+        public string CodexEffort { get; }
+        public string DeepSeekEffort { get; }
+        public string OpenAICompatibleEffort { get; }
         public AIReportLanguage Language { get; }
         public TimeSpan Timeout { get; }
 
@@ -41,6 +50,19 @@ namespace Tsui.ProfilerInsight.AI
                 AIChannel.OpenAICompatible => OpenAICompatibleModel,
                 _ => null
             })?.Trim();
+        }
+
+        public string EffortFor(AIChannel channel)
+        {
+            var effort = channel switch
+            {
+                AIChannel.ClaudeCli => ClaudeEffort,
+                AIChannel.CodexCli => CodexEffort,
+                AIChannel.DeepSeek => DeepSeekEffort,
+                AIChannel.OpenAICompatible => OpenAICompatibleEffort,
+                _ => null
+            };
+            return string.IsNullOrWhiteSpace(effort) ? null : effort.Trim();
         }
     }
 
@@ -91,17 +113,20 @@ namespace Tsui.ProfilerInsight.AI
                 {
                     var provider = SelectProvider(providers, options.Channel, source.Token);
                     var model = options.ModelFor(provider.Channel);
+                    var effort = options.EffortFor(provider.Channel);
                     mainThread.Enqueue(() =>
                     {
                         if (!source.IsCancellationRequested)
                             progress?.Invoke($"Analyzing with {provider.DisplayName}…");
                     });
                     var prompt = AnalysisPrompt.Build(segmentFrames, frame, options.Language);
-                    var output = provider.Request(prompt, model, options.Timeout, source.Token);
+                    var output = provider.Request(prompt, model, effort, options.Timeout, source.Token);
                     report = AnalysisReportParser.Parse(output);
                     report.FrameIndex = frameIndex;
                     report.ProviderName = provider.DisplayName;
                     report.ModelName = string.IsNullOrEmpty(model) ? "CLI default" : model;
+                    if (effort != null)
+                        report.ModelName += $" ({effort})";
                     report.GeneratedAtUtc = DateTime.UtcNow;
                 }
                 catch (OperationCanceledException) when (source.IsCancellationRequested)

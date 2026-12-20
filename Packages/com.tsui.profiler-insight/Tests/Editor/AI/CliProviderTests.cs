@@ -83,10 +83,10 @@ namespace Tsui.ProfilerInsight.Tests.AI
             Assert.That(launch.RedirectStandardInput && launch.RedirectStandardOutput && launch.RedirectStandardError, Is.True);
         }
 
-        [TestCase("claude.exe", "chosen-model", true)]
-        [TestCase("claude.cmd", "", false)]
-        [TestCase("claude.bat", null, false)]
-        public void ClaudeSendsPromptOverStdinAndOnlyUsesSchemaForNativeCli(string binary, string model, bool expectsSchema)
+        [TestCase("claude.exe", "chosen-model", true, "high")]
+        [TestCase("claude.cmd", "", false, null)]
+        [TestCase("claude.bat", null, false, " ")]
+        public void ClaudeSendsPromptOverStdinAndOnlyUsesSchemaForNativeCli(string binary, string model, bool expectsSchema, string effort)
         {
             var executable = MakeFile(binary);
             string workingDirectory = null;
@@ -102,6 +102,10 @@ namespace Tsui.ProfilerInsight.Tests.AI
                 Assert.That(After(call.Arguments, "--tools"), Is.Empty);
                 Assert.That(call.Arguments.Contains("--json-schema"), Is.EqualTo(expectsSchema));
                 Assert.That(call.Arguments.Contains("--model"), Is.EqualTo(!string.IsNullOrEmpty(model)));
+                if (string.IsNullOrWhiteSpace(effort))
+                    Assert.That(call.Arguments, Does.Not.Contain("--effort"));
+                else
+                    Assert.That(After(call.Arguments, "--effort"), Is.EqualTo(effort));
                 if (expectsSchema)
                 {
                     Assert.That(After(call.Arguments, "--model"), Is.EqualTo(model));
@@ -113,14 +117,14 @@ namespace Tsui.ProfilerInsight.Tests.AI
             });
             var provider = new ClaudeCliProvider(Locator(), runner, executable);
 
-            Assert.That(provider.Request("profile prompt", model, TimeSpan.FromSeconds(180), CancellationToken.None),
+            Assert.That(provider.Request("profile prompt", model, effort, TimeSpan.FromSeconds(180), CancellationToken.None),
                 Is.EqualTo(AnalysisTestData.ValidReport));
             Assert.That(Directory.Exists(workingDirectory), Is.False);
         }
 
-        [TestCase("gpt-model")]
-        [TestCase("")]
-        public void CodexReadsReportFileAndPassesSchemaModelAndStdin(string model)
+        [TestCase("gpt-model", "high")]
+        [TestCase("", null)]
+        public void CodexReadsReportFileAndPassesSchemaModelAndStdin(string model, string effort)
         {
             var executable = MakeFile("codex.cmd");
             string workingDirectory = null;
@@ -133,6 +137,13 @@ namespace Tsui.ProfilerInsight.Tests.AI
                 Assert.That(call.Input, Is.EqualTo("profile prompt"));
                 Assert.That(call.Arguments, Does.Contain("--ephemeral").And.Contain("--skip-git-repo-check").And.Contain("--ignore-user-config"));
                 Assert.That(After(call.Arguments, "-s"), Is.EqualTo("read-only"));
+                Assert.That(call.Arguments.Count(argument => argument == "-c"), Is.EqualTo(effort == null ? 1 : 2));
+                if (effort == null)
+                    Assert.That(call.Arguments.Any(argument => argument.StartsWith("model_reasoning_effort=", StringComparison.Ordinal)), Is.False);
+                else
+                    Assert.That(call.Arguments.SkipWhile(argument => argument != "web_search=disabled").Skip(1).Take(2),
+                        Is.EqualTo(new[] { "-c", "model_reasoning_effort=high" }));
+                Assert.That(call.StdoutLimit, Is.EqualTo(1024 * 1024));
                 Assert.That(call.Arguments.Contains("--model"), Is.EqualTo(model.Length != 0));
                 if (model.Length != 0)
                     Assert.That(After(call.Arguments, "--model"), Is.EqualTo(model));
@@ -143,9 +154,89 @@ namespace Tsui.ProfilerInsight.Tests.AI
             });
             var provider = new CodexCliProvider(Locator(), runner, executable);
 
-            Assert.That(provider.Request("profile prompt", model, TimeSpan.FromSeconds(180), CancellationToken.None),
+            Assert.That(provider.Request("profile prompt", model, effort, TimeSpan.FromSeconds(180), CancellationToken.None),
                 Is.EqualTo(AnalysisTestData.ValidReport));
             Assert.That(Directory.Exists(workingDirectory), Is.False);
+        }
+
+        [TestCase(AIChannel.ClaudeCli, "high;rm")]
+        [TestCase(AIChannel.ClaudeCli, "-x")]
+        [TestCase(AIChannel.ClaudeCli, "HIGH")]
+        [TestCase(AIChannel.CodexCli, "high;rm")]
+        [TestCase(AIChannel.CodexCli, "-x")]
+        [TestCase(AIChannel.CodexCli, "HIGH")]
+        [TestCase(AIChannel.CodexCli, "abcdefghijklmnopq")]
+        public void InvalidEffortIsRejectedBeforeStartingEitherCli(AIChannel channel, string effort)
+        {
+            var runner = new FakeCliRunner(_ => throw new AssertionException("Invalid effort must not launch a CLI."));
+            var provider = Create(channel, runner, MakeFile(channel.ToString()));
+
+            var error = Assert.Throws<AIProviderException>(() =>
+                provider.Request("p", null, effort, TimeSpan.FromSeconds(1), CancellationToken.None));
+            Assert.That(error.Message, Is.EqualTo("The configured reasoning effort is invalid."));
+        }
+
+        [Test]
+        public void ClaudeReturnsModelAliasesAndEffortsWithoutStartingTheCli()
+        {
+            var runner = new FakeCliRunner(_ => throw new AssertionException("Claude has a fixed model list."));
+            IAIModelCatalogSource provider = new ClaudeCliProvider(Locator(), runner);
+
+            var catalog = provider.FetchModels(TimeSpan.FromSeconds(1), CancellationToken.None);
+
+            Assert.That(catalog.Models.Select(model => model.Id), Is.EqualTo(new[] { "fable", "opus", "sonnet", "haiku" }));
+            Assert.That(provider.Efforts, Is.EqualTo(new[] { "low", "medium", "high", "xhigh", "max" }));
+            foreach (var model in catalog.Models)
+            {
+                Assert.That(model.DefaultEffort, Is.Null);
+                Assert.That(model.Efforts, Is.EqualTo(provider.Efforts));
+            }
+        }
+
+        [Test]
+        public void CodexReadsVisibleModelsAndTheirReasoningLevels()
+        {
+            const string output = "{\"models\":[{\"slug\":\"visible-model\",\"visibility\":\"list\"," +
+                "\"default_reasoning_level\":\"low\",\"supported_reasoning_levels\":[{\"effort\":\"low\",\"description\":\"Fast\"}," +
+                "{\"effort\":\"high\"}],\"base_instructions\":\"ignored\"}," +
+                "{\"slug\":\"hidden-model\",\"visibility\":\"hide\"}," +
+                "{\"slug\":\"custom/visible-model\",\"visibility\":\"list\"}]}";
+            var executable = MakeFile("codex.cmd");
+            var timeout = TimeSpan.FromSeconds(7);
+            string workingDirectory = null;
+            var runner = new FakeCliRunner(call =>
+            {
+                workingDirectory = call.Directory;
+                Assert.That(call.Executable, Is.EqualTo(executable));
+                Assert.That(call.Arguments, Is.EqualTo(new[] { "debug", "models" }));
+                Assert.That(call.Input, Is.Null);
+                Assert.That(call.Timeout, Is.EqualTo(timeout));
+                Assert.That(call.StdoutLimit, Is.EqualTo(8 * 1024 * 1024));
+                Assert.That(Directory.GetFileSystemEntries(workingDirectory), Is.Empty);
+                return new CliProcessResult(0, output);
+            });
+            IAIModelCatalogSource provider = new CodexCliProvider(Locator(), runner, executable);
+
+            var catalog = provider.FetchModels(timeout, CancellationToken.None);
+
+            Assert.That(Directory.Exists(workingDirectory), Is.False);
+            Assert.That(provider.Efforts, Is.EqualTo(new[] { "low", "medium", "high", "xhigh" }));
+            var model = catalog.Models.Single();
+            Assert.That(model.Id, Is.EqualTo("visible-model"));
+            Assert.That(model.DefaultEffort, Is.EqualTo("low"));
+            Assert.That(model.Efforts, Is.EqualTo(new[] { "low", "high" }));
+        }
+
+        [TestCase(7, "{\"models\":[]}")]
+        [TestCase(0, "private CLI diagnostic")]
+        [TestCase(0, "{}")]
+        public void CodexRejectsFailedOrMalformedModelLists(int exitCode, string output)
+        {
+            var runner = new FakeCliRunner(_ => new CliProcessResult(exitCode, output, "private CLI diagnostic"));
+            var provider = new CodexCliProvider(Locator(), runner, MakeFile("codex.cmd"));
+
+            var error = Assert.Throws<AIProviderException>(() => provider.FetchModels(TimeSpan.FromSeconds(1), CancellationToken.None));
+            Assert.That(error.Message, Is.EqualTo("Codex CLI returned an unexpected model list."));
         }
 
         [TestCase(AIChannel.ClaudeCli, "claude auth login")]
@@ -184,11 +275,11 @@ namespace Tsui.ProfilerInsight.Tests.AI
             var timeout = TimeSpan.FromSeconds(2);
             var runner = new FakeCliRunner(_ => new CliProcessResult(7, stderr: "private CLI diagnostic"));
             var provider = Create(channel, runner, binary);
-            Assert.That(Assert.Throws<AIProviderException>(() => provider.Request("p", null, timeout, CancellationToken.None)).Message,
+            Assert.That(Assert.Throws<AIProviderException>(() => provider.Request("p", null, null, timeout, CancellationToken.None)).Message,
                 Does.Contain("exited with code 7").And.Not.Contain("private CLI diagnostic"));
 
             provider = Create(channel, new FakeCliRunner(_ => throw new TimeoutException()), binary);
-            Assert.That(Assert.Throws<AIProviderException>(() => provider.Request("p", null, timeout, CancellationToken.None)).Message,
+            Assert.That(Assert.Throws<AIProviderException>(() => provider.Request("p", null, null, timeout, CancellationToken.None)).Message,
                 Does.Contain("timed out"));
 
             using var cancellation = new CancellationTokenSource();
@@ -199,7 +290,7 @@ namespace Tsui.ProfilerInsight.Tests.AI
                 call.Cancellation.ThrowIfCancellationRequested();
                 return null;
             }), binary);
-            Assert.Throws<OperationCanceledException>(() => provider.Request("p", null, timeout, cancellation.Token));
+            Assert.Throws<OperationCanceledException>(() => provider.Request("p", null, null, timeout, cancellation.Token));
         }
 
         [TestCase("{\"is_error\":true,\"result\":\"private error\"}", "reported an analysis error")]
@@ -209,7 +300,7 @@ namespace Tsui.ProfilerInsight.Tests.AI
         public void ClaudeRejectsCliErrorsAndMissingReports(string output, string expected)
         {
             var provider = Create(AIChannel.ClaudeCli, new FakeCliRunner(_ => new CliProcessResult(0, output)), MakeFile("claude"));
-            Assert.That(Assert.Throws<AIProviderException>(() => provider.Request("p", null, TimeSpan.FromSeconds(1), CancellationToken.None)).Message,
+            Assert.That(Assert.Throws<AIProviderException>(() => provider.Request("p", null, null, TimeSpan.FromSeconds(1), CancellationToken.None)).Message,
                 Does.Contain(expected).And.Not.Contain("private error"));
         }
 
@@ -219,12 +310,12 @@ namespace Tsui.ProfilerInsight.Tests.AI
             const string invalidReport = "{\"title\":\"incomplete\"}";
             var output = "{\"result\":\"{\\\"title\\\":\\\"incomplete\\\"}\"}";
             var provider = Create(AIChannel.ClaudeCli, new FakeCliRunner(_ => new CliProcessResult(0, output)), MakeFile("claude.cmd"));
-            var raw = provider.Request("p", null, TimeSpan.FromSeconds(1), CancellationToken.None);
+            var raw = provider.Request("p", null, null, TimeSpan.FromSeconds(1), CancellationToken.None);
             Assert.That(raw, Is.EqualTo(invalidReport));
             Assert.Throws<AIProviderException>(() => AnalysisReportParser.Parse(raw));
 
             output = "[{\"type\":\"system\"},{\"type\":\"result\",\"structured_output\":" + AnalysisTestData.ValidReport + "}]";
-            Assert.That(provider.Request("p", null, TimeSpan.FromSeconds(1), CancellationToken.None),
+            Assert.That(provider.Request("p", null, null, TimeSpan.FromSeconds(1), CancellationToken.None),
                 Is.EqualTo(AnalysisTestData.ValidReport));
         }
 
@@ -233,7 +324,7 @@ namespace Tsui.ProfilerInsight.Tests.AI
         {
             var binary = MakeFile("codex.cmd");
             var provider = Create(AIChannel.CodexCli, new FakeCliRunner(_ => new CliProcessResult(0)), binary);
-            Assert.That(Assert.Throws<AIProviderException>(() => provider.Request("p", null, TimeSpan.FromSeconds(1), CancellationToken.None)).Message,
+            Assert.That(Assert.Throws<AIProviderException>(() => provider.Request("p", null, null, TimeSpan.FromSeconds(1), CancellationToken.None)).Message,
                 Does.Contain("did not write a report"));
 
             provider = Create(AIChannel.CodexCli, new FakeCliRunner(call =>
@@ -241,7 +332,7 @@ namespace Tsui.ProfilerInsight.Tests.AI
                 File.WriteAllText(Path.Combine(call.Directory, After(call.Arguments, "--output-last-message")), "not a report");
                 return new CliProcessResult(0);
             }), binary);
-            var raw = provider.Request("p", null, TimeSpan.FromSeconds(1), CancellationToken.None);
+            var raw = provider.Request("p", null, null, TimeSpan.FromSeconds(1), CancellationToken.None);
             Assert.Throws<AIProviderException>(() => AnalysisReportParser.Parse(raw));
         }
 
@@ -275,18 +366,18 @@ namespace Tsui.ProfilerInsight.Tests.AI
         private sealed class FakeCliRunner : ICliProcessRunner
         {
             private readonly Func<(string Executable, IReadOnlyList<string> Arguments, string Input, string Directory,
-                TimeSpan Timeout, CancellationToken Cancellation), CliProcessResult> run;
+                TimeSpan Timeout, CancellationToken Cancellation, int StdoutLimit), CliProcessResult> run;
 
             public FakeCliRunner(Func<(string Executable, IReadOnlyList<string> Arguments, string Input, string Directory,
-                TimeSpan Timeout, CancellationToken Cancellation), CliProcessResult> run)
+                TimeSpan Timeout, CancellationToken Cancellation, int StdoutLimit), CliProcessResult> run)
             {
                 this.run = run;
             }
 
             public CliProcessResult Run(string executable, IReadOnlyList<string> arguments, string input,
-                string workingDirectory, TimeSpan timeout, CancellationToken cancellation)
+                string workingDirectory, TimeSpan timeout, CancellationToken cancellation, int stdoutLimit)
             {
-                return run((executable, arguments, input, workingDirectory, timeout, cancellation));
+                return run((executable, arguments, input, workingDirectory, timeout, cancellation, stdoutLimit));
             }
         }
     }

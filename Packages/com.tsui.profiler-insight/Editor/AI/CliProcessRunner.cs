@@ -13,7 +13,7 @@ namespace Tsui.ProfilerInsight.AI
     internal interface ICliProcessRunner
     {
         CliProcessResult Run(string executable, IReadOnlyList<string> arguments, string input, string workingDirectory,
-            TimeSpan timeout, CancellationToken cancellation);
+            TimeSpan timeout, CancellationToken cancellation, int stdoutLimit = CliProcessRunner.DefaultOutputLimit);
     }
 
     internal sealed class CliProcessResult
@@ -33,10 +33,10 @@ namespace Tsui.ProfilerInsight.AI
     internal sealed class CliProcessRunner : ICliProcessRunner
     {
         internal static readonly Encoding Utf8 = new UTF8Encoding(false, true);
-        private const int OutputLimit = 1024 * 1024;
+        internal const int DefaultOutputLimit = 1024 * 1024;
 
         public CliProcessResult Run(string executable, IReadOnlyList<string> arguments, string input, string workingDirectory,
-            TimeSpan timeout, CancellationToken cancellation)
+            TimeSpan timeout, CancellationToken cancellation, int stdoutLimit = DefaultOutputLimit)
         {
             cancellation.ThrowIfCancellationRequested();
             var startInfo = CreateStartInfo(executable, arguments, workingDirectory);
@@ -54,8 +54,8 @@ namespace Tsui.ProfilerInsight.AI
                 var stdoutReader = process.StandardOutput;
                 var stderrReader = process.StandardError;
                 var inputStream = process.StandardInput.BaseStream;
-                stdout = Task.Run(() => ReadStream(stdoutReader));
-                stderr = Task.Run(() => ReadStream(stderrReader));
+                stdout = Task.Run(() => ReadStream(stdoutReader, stdoutLimit));
+                stderr = Task.Run(() => ReadStream(stderrReader, DefaultOutputLimit));
                 stdin = Task.Run(() => WriteInput(inputStream, input));
                 while (!process.HasExited || !stdout.IsCompleted || !stderr.IsCompleted || !stdin.IsCompleted)
                 {
@@ -177,7 +177,7 @@ namespace Tsui.ProfilerInsight.AI
             }
         }
 
-        private static async Task<string> ReadStream(StreamReader stream)
+        private static async Task<string> ReadStream(StreamReader stream, int outputLimit)
         {
             using (stream)
             {
@@ -186,7 +186,7 @@ namespace Tsui.ProfilerInsight.AI
                 int count;
                 while ((count = await stream.ReadAsync(buffer, 0, buffer.Length).ConfigureAwait(false)) != 0)
                 {
-                    if (count > OutputLimit - output.Length)
+                    if (count > outputLimit - output.Length)
                         throw new AIProviderException("The CLI returned too much output.");
                     output.Append(buffer, 0, count);
                 }

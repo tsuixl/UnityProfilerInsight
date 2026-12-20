@@ -25,13 +25,17 @@ namespace Tsui.ProfilerInsight.Settings
         [SerializeField] private AIChannel defaultAIChannel = AIChannel.Auto;
         [SerializeField] private string claudeExecutablePath;
         [SerializeField] private string claudeModel;
+        [SerializeField] private string claudeEffort = string.Empty;
         [SerializeField] private string codexExecutablePath;
         [SerializeField] private string codexModel;
+        [SerializeField] private string codexEffort = string.Empty;
         [SerializeField] private int aiRequestTimeoutSeconds = 180;
         [SerializeField] private string deepSeekModel = OpenAICompatibleProvider.DefaultDeepSeekModel;
+        [SerializeField] private string deepSeekEffort = string.Empty;
         [SerializeField] private string deepSeekKeyEnvironmentVariable;
         [SerializeField] private string openAICompatibleBaseUrl;
         [SerializeField] private string openAICompatibleModel;
+        [SerializeField] private string openAICompatibleEffort = string.Empty;
         [SerializeField] private string openAICompatibleKeyEnvironmentVariable;
         [SerializeField] private AIReportLanguage reportLanguage = AIReportLanguage.English;
 
@@ -63,13 +67,17 @@ namespace Tsui.ProfilerInsight.Settings
         public AIChannel defaultAIChannel = AIChannel.Auto;
         public string claudeExecutablePath;
         public string claudeModel;
+        public string claudeEffort = string.Empty;
         public string codexExecutablePath;
         public string codexModel;
+        public string codexEffort = string.Empty;
         public int aiRequestTimeoutSeconds = 180;
         public string deepSeekModel = OpenAICompatibleProvider.DefaultDeepSeekModel;
+        public string deepSeekEffort = string.Empty;
         public string deepSeekKeyEnvironmentVariable;
         public string openAICompatibleBaseUrl;
         public string openAICompatibleModel;
+        public string openAICompatibleEffort = string.Empty;
         public string openAICompatibleKeyEnvironmentVariable;
         public AIReportLanguage reportLanguage = AIReportLanguage.English;
 
@@ -79,7 +87,8 @@ namespace Tsui.ProfilerInsight.Settings
         public AIAnalysisOptions GetAIAnalysisOptions()
         {
             return new AIAnalysisOptions(defaultAIChannel, claudeModel, codexModel, aiRequestTimeoutSeconds,
-                DeepSeekModel, openAICompatibleModel, reportLanguage);
+                DeepSeekModel, openAICompatibleModel, reportLanguage, claudeEffort, codexEffort, deepSeekEffort,
+                openAICompatibleEffort);
         }
         public DetectionSettings GetDetectionSettings()
         {

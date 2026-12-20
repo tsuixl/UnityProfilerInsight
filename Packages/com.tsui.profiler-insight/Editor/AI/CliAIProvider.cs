@@ -8,7 +8,7 @@ using System.Threading;
 
 namespace Tsui.ProfilerInsight.AI
 {
-    internal abstract class CliAIProvider : IAIProvider
+    internal abstract class CliAIProvider : IAIProvider, IAIModelCatalogSource
     {
         private readonly CliExecutableLocator locator;
         private readonly ICliProcessRunner runner;
@@ -30,6 +30,8 @@ namespace Tsui.ProfilerInsight.AI
 
         public abstract AIChannel Channel { get; }
         public abstract string DisplayName { get; }
+        public abstract IReadOnlyList<string> Efforts { get; }
+        public abstract AIModelCatalog FetchModels(TimeSpan timeout, CancellationToken cancellation);
 
         public AIProviderStatus GetStatus(CancellationToken cancellation)
         {
@@ -49,26 +51,46 @@ namespace Tsui.ProfilerInsight.AI
             });
         }
 
-        public string Request(string prompt, string model, TimeSpan timeout, CancellationToken cancellation)
+        public string Request(string prompt, string model, string effort, TimeSpan timeout, CancellationToken cancellation)
+        {
+            cancellation.ThrowIfCancellationRequested();
+            effort = ValidateEffort(effort);
+            return WithExecutable("analyzing the frame", cancellation, (executable, directory) =>
+                RequestInDirectory(executable, prompt, model, effort, directory, timeout, cancellation));
+        }
+
+        protected T WithExecutable<T>(string operation, CancellationToken cancellation, Func<string, string, T> act)
         {
             cancellation.ThrowIfCancellationRequested();
             var executable = locator.Find(binary, configuredPath);
             if (executable == null)
                 throw new AIProviderException($"{DisplayName} was not found. Install it and run {loginCommand} in a terminal.");
 
-            return InTemporaryDirectory("analyzing the frame", cancellation, directory =>
-                RequestInDirectory(executable, prompt, model, directory, timeout, cancellation));
+            return InTemporaryDirectory(operation, cancellation, directory => act(executable, directory));
         }
 
         protected abstract bool ReadLoginStatus(CliProcessResult result);
 
-        protected abstract string RequestInDirectory(string executable, string prompt, string model,
+        protected abstract string RequestInDirectory(string executable, string prompt, string model, string effort,
             string directory, TimeSpan timeout, CancellationToken cancellation);
 
         protected CliProcessResult Run(string executable, IReadOnlyList<string> arguments, string prompt,
-            string directory, TimeSpan timeout, CancellationToken cancellation)
+            string directory, TimeSpan timeout, CancellationToken cancellation,
+            int stdoutLimit = CliProcessRunner.DefaultOutputLimit)
         {
-            return runner.Run(executable, arguments, prompt, directory, timeout, cancellation);
+            return runner.Run(executable, arguments, prompt, directory, timeout, cancellation, stdoutLimit);
+        }
+
+        internal static string ValidateEffort(string effort)
+        {
+            if (string.IsNullOrWhiteSpace(effort))
+                return null;
+            if (effort.Length > 16)
+                throw new AIProviderException("The configured reasoning effort is invalid.");
+            foreach (var character in effort)
+                if (character < 'a' || character > 'z')
+                    throw new AIProviderException("The configured reasoning effort is invalid.");
+            return effort;
         }
 
         protected static void AddModel(List<string> arguments, string model)

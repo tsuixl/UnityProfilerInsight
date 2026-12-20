@@ -1,6 +1,7 @@
 using System;
 using System.Collections.Generic;
 using System.IO;
+using System.Linq;
 using System.Threading;
 using UnityEngine;
 
@@ -9,6 +10,9 @@ namespace Tsui.ProfilerInsight.AI
     internal sealed class ClaudeCliProvider : CliAIProvider
     {
         private const string SettingsFile = "claude-settings.json";
+        private static readonly IReadOnlyList<string> SupportedEfforts = Array.AsReadOnly(new[] { "low", "medium", "high", "xhigh", "max" });
+        private static readonly AIModelCatalog Catalog = new AIModelCatalog(
+            new[] { "fable", "opus", "sonnet", "haiku" }.Select(id => new AIModelInfo(id, efforts: SupportedEfforts)));
 
         public ClaudeCliProvider(CliExecutableLocator locator, ICliProcessRunner runner, string configuredPath = null)
             : base(locator, runner, "claude", configuredPath, "claude auth login", "auth", "status", "--json")
@@ -17,6 +21,13 @@ namespace Tsui.ProfilerInsight.AI
 
         public override AIChannel Channel => AIChannel.ClaudeCli;
         public override string DisplayName => "Claude Code CLI";
+        public override IReadOnlyList<string> Efforts => SupportedEfforts;
+
+        public override AIModelCatalog FetchModels(TimeSpan timeout, CancellationToken cancellation)
+        {
+            cancellation.ThrowIfCancellationRequested();
+            return Catalog;
+        }
 
         protected override bool ReadLoginStatus(CliProcessResult result)
         {
@@ -39,14 +50,16 @@ namespace Tsui.ProfilerInsight.AI
             throw new AIProviderException("Claude Code CLI returned an unreadable sign-in status. Run claude auth status in a terminal.");
         }
 
-        protected override string RequestInDirectory(string executable, string prompt, string model, string directory,
-            TimeSpan timeout, CancellationToken cancellation)
+        protected override string RequestInDirectory(string executable, string prompt, string model, string effort,
+            string directory, TimeSpan timeout, CancellationToken cancellation)
         {
             File.WriteAllText(Path.Combine(directory, SettingsFile), "{\"disableAllHooks\":true}", CliProcessRunner.Utf8);
             var arguments = new List<string> { "-p", "--output-format", "json" };
             if (!CliExecutableLocator.IsBatchScript(executable))
                 arguments.AddRange(new[] { "--json-schema", AnalysisReportParser.Schema });
             AddModel(arguments, model);
+            if (effort != null)
+                arguments.AddRange(new[] { "--effort", effort });
             arguments.AddRange(new[]
             {
                 "--tools", "", "--disable-slash-commands", "--no-session-persistence", "--strict-mcp-config",

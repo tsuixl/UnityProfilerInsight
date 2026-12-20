@@ -137,8 +137,11 @@ AI 层通过 `IAIProvider` 接口接入多种通道，分析只在用户点击�
 ### 通道与模型选择
 
 - 默认通道为自动选择，按 Claude Code CLI、Codex CLI、DeepSeek API、OpenAI Compatible API 的顺序取第一个可用的。固定通道时只检查该通道。
-- CLI 模型留空时使用 CLI 自身的默认模型。DeepSeek 的默认模型为 `deepseek-flash`。OpenAI Compatible 的 Base URL 和模型由用户填写。HTTP 通道配置了 Key、有效的 Base URL 和模型后视为可用。
-- 在设置页使用 `Fetch Models` 调用 `GET {BaseUrl}/models`，从 `data[].id` 获取模型列表。也可以手动填写模型。
+- 设置页为每个通道分别保存 `Model` 与 `Reasoning Effort`。CLI 的模型选 `Default` 时使用 CLI 自身的默认模型。DeepSeek 的默认模型为 `deepseek-flash`。OpenAI Compatible 的模型初始为 `Not set`。HTTP 通道配置了 Key、有效的 Base URL 和模型后视为可用。
+- Claude Code CLI 列出固定别名 `fable`、`opus`、`sonnet`、`haiku`。Codex CLI 通过 `codex debug models` 取得 `visibility` 为 `list` 且不带 Provider 前缀的模型。HTTP 通道通过 `GET {BaseUrl}/models` 读取 `data[].id`。各通道均可选 `Custom…` 手动填写模型。
+- 思考等级选 `Default` 时省略该参数，模型目录提供默认等级时显示为 `Default (low)` 等形式。目录提供模型支持的等级时使用模型列表，否则使用通道级选项。
+- Claude Code CLI 通过 `--effort` 传递等级，通道选项为 `low`、`medium`、`high`、`xhigh`、`max`。Codex CLI 通过 `-c model_reasoning_effort=` 传递等级，通道选项为 `low`、`medium`、`high`、`xhigh`。
+- HTTP 将等级作为请求体的 `reasoning_effort`。DeepSeek 的选项为 `none`、`low`、`high`、`max`，OpenAI Compatible 的选项为 `low`、`medium`、`high`。
 
 ### 识别本机 CLI
 
@@ -159,9 +162,9 @@ AI 层通过 `IAIProvider` 接口接入多种通道，分析只在用户点击�
 ### HTTP 请求与凭据
 
 - DeepSeek 的 Base URL 固定为 `https://api.deepseek.com`。OpenAI Compatible 使用填写的 Base URL，只移除末尾的 `/`，不会自动补 `/v1`。
-- 分析调用 `POST {BaseUrl}/chat/completions`，请求包含模型、system 和 user 消息、`stream: false`、`max_tokens: 4096` 和 `response_format: {"type":"json_object"}`。HTTP 400 的响应文字提及 `response_format` 时移除该字段重试一次，两次调用共用请求超时。
+- 分析调用 `POST {BaseUrl}/chat/completions`，请求包含模型、system 和 user 消息、`stream: false` 和 `response_format: {"type":"json_object"}`。HTTP 400 的响应文字提及 `response_format` 时移除该字段重试一次，两次调用共用请求超时。HTTP 400 的响应文字提及 `reasoning_effort` 时直接提示将思考等级改回 `Default`。
 - 报告取自 `choices[0].message.content`。`finish_reason` 为 `length` 时提示输出被截断。
-- 填写环境变量名后，Key 取自该变量。变量未设置或为空时提示缺少配置。未填写变量名时读取本机 `EditorPrefs`，可在设置页清除保存的 Key。
+- 在设置页的 `Advanced` 折叠中填写环境变量名后，Key 取自该变量。变量未设置或为空时提示缺少配置。未填写变量名时读取本机 `EditorPrefs`，可在设置页清除保存的 Key。
 - Key 通过 `Authorization: Bearer` 发送，避免进入提示词、工程文件、日志和导出报告。HTTP 错误只显示状态码及本地提示。
 
 ### 首版不做

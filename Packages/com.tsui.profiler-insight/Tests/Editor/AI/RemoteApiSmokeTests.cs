@@ -20,14 +20,14 @@ namespace Tsui.ProfilerInsight.Tests.AI
             var provider = new OpenAICompatibleProvider(AIChannel.DeepSeek, new HttpWebRequestTransport(),
                 null, model, new ResolvedApiKey(key.Trim()));
             var timeout = TimeSpan.FromSeconds(180);
-            var models = provider.FetchModels(timeout, CancellationToken.None);
+            var models = provider.FetchModels(timeout, CancellationToken.None).Models;
             Assert.That(models, Is.Not.Empty);
-            if (!models.Contains(model))
-                model = models[0];
+            if (!models.Any(entry => entry.Id == model))
+                model = models[0].Id;
 
             var frame = new FrameAnalysis { FrameIndex = 1, FrameMs = 70, HasBaseline = true, BaselineMs = 16 };
             var prompt = AnalysisPrompt.Build(1, frame);
-            var report = AnalysisReportParser.Parse(provider.Request(prompt, model, timeout, CancellationToken.None));
+            var report = AnalysisReportParser.Parse(provider.Request(prompt, model, null, timeout, CancellationToken.None));
             Assert.That(report.Title, Is.Not.Empty);
         }
     }
