@@ -102,9 +102,33 @@ namespace Tsui.ProfilerInsight.UI.Views
                     button.tooltip = "This file is not available in the project.";
                 }
 
-                locations.Add(button);
-                AddText(reference.Note, parent: locations);
+                var item = new VisualElement();
+                item.AddToClassList("insight-report-location-item");
+                locations.Add(item);
+                item.Add(button);
+                AddText(reference.Note, parent: item);
+                if (!string.IsNullOrEmpty(reference.Fix))
+                    AddText($"Fix: {reference.Fix}", parent: item).AddToClassList("insight-report-fix");
+                if (!string.IsNullOrEmpty(reference.Code))
+                    AddCodeBlock(item, reference.Code);
             }
+        }
+
+        private void AddCodeBlock(VisualElement parent, string code)
+        {
+            var block = new VisualElement();
+            block.AddToClassList("insight-report-code");
+            parent.Add(block);
+
+            var copy = new Button(() => EditorGUIUtility.systemCopyBuffer = code) { text = "Copy" };
+            copy.AddToClassList("insight-report-code__copy");
+            block.Add(copy);
+
+            var label = AddText(code.Replace("\t", "    "), parent: block);
+            label.AddToClassList("insight-report-code__text");
+            var font = EditorGUIUtility.Load("Fonts/RobotoMono/RobotoMono-Regular.ttf") as Font;
+            if (font != null)
+                label.style.unityFontDefinition = FontDefinition.FromFont(font);
         }
 
         private static void OpenCodeLocation(CodeReference reference)
@@ -120,12 +144,47 @@ namespace Tsui.ProfilerInsight.UI.Views
 
         private Label AddText(string text, bool bold = false, VisualElement parent = null)
         {
-            var label = new Label(text) { enableRichText = false };
+            var label = new ReportLabel(text);
             label.AddToClassList("insight-report-text");
             if (bold)
                 label.style.unityFontStyleAndWeight = FontStyle.Bold;
             (parent ?? Element).Add(label);
             return label;
+        }
+
+        internal static string GetSelectedText(string text, int cursorIndex, int selectIndex)
+        {
+            if (string.IsNullOrEmpty(text))
+                return string.Empty;
+
+            int start = Mathf.Clamp(Math.Min(cursorIndex, selectIndex), 0, text.Length);
+            int end = Mathf.Clamp(Math.Max(cursorIndex, selectIndex), 0, text.Length);
+            return text.Substring(start, end - start);
+        }
+
+        private sealed class ReportLabel : Label
+        {
+            public ReportLabel(string text) : base(text)
+            {
+                enableRichText = false;
+                selection.isSelectable = true;
+                this.AddManipulator(new ContextualMenuManipulator(BuildCopyMenu));
+            }
+
+            private void BuildCopyMenu(ContextualMenuPopulateEvent evt)
+            {
+                var selectedText = GetSelectedText(text, selection.cursorIndex, selection.selectIndex);
+                evt.menu.AppendAction("Copy", _ => EditorGUIUtility.systemCopyBuffer = selectedText,
+                    selectedText.Length == 0 ? DropdownMenuAction.Status.Disabled : DropdownMenuAction.Status.Normal);
+                evt.menu.AppendAction("Copy Paragraph", _ => EditorGUIUtility.systemCopyBuffer = text);
+            }
+
+            protected override void ExecuteDefaultActionAtTarget(EventBase evt)
+            {
+                // 菜单由操纵器填充，避免 Unity 再追加一个 Copy 项。
+                if (!(evt is ContextualMenuPopulateEvent))
+                    base.ExecuteDefaultActionAtTarget(evt);
+            }
         }
 
         private static void ExportMarkdown(AIAnalysisReport report)

@@ -13,7 +13,8 @@ namespace Tsui.ProfilerInsight.Storage
         private const byte LegacyVersion = 1;
         private const byte MarkerGcVersion = 2;
         private const byte SourceReportVersion = 3;
-        private const byte Version = SourceReportVersion;
+        private const byte FixReportVersion = 4;
+        private const byte Version = FixReportVersion;
         private const byte SessionType = 1;
         private const byte SnapshotType = 2;
         private const byte ReportType = 3;
@@ -220,6 +221,8 @@ namespace Tsui.ProfilerInsight.Storage
                     WriteString(writer, reference.File);
                     writer.Write(reference.Line);
                     WriteString(writer, reference.Note);
+                    WriteString(writer, reference.Fix);
+                    WriteString(writer, reference.Code);
                 }
             });
         }
@@ -244,10 +247,14 @@ namespace Tsui.ProfilerInsight.Storage
             if (version >= SourceReportVersion)
             {
                 report.UsedSource = ReadBoolean(reader);
-                var references = new CodeReference[ReadCount(reader, AIAnalysisReport.MaxCodeReferences, 3 * sizeof(int))];
+                var hasFix = version >= FixReportVersion;
+                var referenceBytes = (hasFix ? 5 : 3) * sizeof(int);
+                var references = new CodeReference[ReadCount(reader, AIAnalysisReport.MaxCodeReferences, referenceBytes)];
                 for (var index = 0; index < references.Length; index++)
                     references[index] = new CodeReference(ReadString(reader, MaxMarkerNameBytes), reader.ReadInt32(),
-                        ReadString(reader, MaxMarkerNameBytes));
+                        ReadString(reader, MaxMarkerNameBytes),
+                        hasFix ? ReadString(reader, MaxMarkerNameBytes) : string.Empty,
+                        hasFix ? ReadString(reader, CodeReference.MaxCodeLength * 3) : string.Empty);
                 report.CodeReferences = Array.AsReadOnly(references);
             }
             ValidateReport(report);

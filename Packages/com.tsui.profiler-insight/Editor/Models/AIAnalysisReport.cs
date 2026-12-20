@@ -2,21 +2,28 @@ using System;
 using System.Collections.Generic;
 using System.Globalization;
 using System.Text;
+using System.Text.RegularExpressions;
 
 namespace Tsui.ProfilerInsight.Models
 {
     internal sealed class CodeReference
     {
-        public CodeReference(string file, int line, string note)
+        internal const int MaxCodeLength = 8000;
+
+        public CodeReference(string file, int line, string note, string fix = "", string code = "")
         {
             File = file;
             Line = line;
             Note = note;
+            Fix = fix ?? string.Empty;
+            Code = code ?? string.Empty;
         }
 
         public string File { get; }
         public int Line { get; }
         public string Note { get; }
+        public string Fix { get; }
+        public string Code { get; }
 
         internal static string NormalizeFile(string file)
         {
@@ -73,10 +80,14 @@ namespace Tsui.ProfilerInsight.Models
             if (CodeReferences == null || CodeReferences.Count > MaxCodeReferences)
                 return "Code references must contain at most 8 entries.";
             foreach (var reference in CodeReferences)
+            {
                 if (reference == null || string.IsNullOrWhiteSpace(reference.File) ||
                     CodeReference.NormalizeFile(reference.File) != reference.File ||
                     reference.Line < 0 || string.IsNullOrWhiteSpace(reference.Note))
                     return "Code references require a project-relative file, non-negative line number, and note.";
+                if (reference.Fix == null || reference.Code == null || reference.Code.Length > CodeReference.MaxCodeLength)
+                    return $"Code references require fix and code strings, and code cannot exceed {CodeReference.MaxCodeLength} characters.";
+            }
             return null;
         }
 
@@ -105,12 +116,20 @@ namespace Tsui.ProfilerInsight.Models
                 markdown.Append("\n## Code Locations\n\n");
                 if (CodeReferences.Count == 0)
                     markdown.Append("No code locations were reported.\n");
-                foreach (var reference in CodeReferences)
+                for (var index = 0; index < CodeReferences.Count; index++)
                 {
-                    markdown.Append("- `").Append(reference.File);
-                    if (reference.Line != 0)
+                    if (index > 0)
+                        markdown.Append('\n');
+                    var reference = CodeReferences[index];
+                    markdown.Append("### `").Append(reference.File);
+                    // 行号为 0 表示模型没给行号，只写路径
+                    if (reference.Line > 0)
                         markdown.Append(':').Append(reference.Line.ToString(CultureInfo.InvariantCulture));
-                    markdown.Append("` — ").Append(reference.Note).Append('\n');
+                    markdown.Append("`\n\n").Append(reference.Note).Append('\n');
+                    if (reference.Fix.Length > 0)
+                        markdown.Append("\n**Fix:** ").Append(reference.Fix).Append('\n');
+                    if (reference.Code.Length > 0)
+                        AppendCode(markdown, reference);
                 }
             }
 
@@ -119,6 +138,26 @@ namespace Tsui.ProfilerInsight.Models
                 markdown.Append("- ").Append(item).Append('\n');
 
             return markdown.Append("\n## Verification\n\n").Append(Verification).Append('\n').ToString();
+        }
+
+        private static void AppendCode(StringBuilder markdown, CodeReference reference)
+        {
+            var fenceLength = 3;
+            foreach (Match run in Regex.Matches(reference.Code, "`{3,}"))
+                fenceLength = Math.Max(fenceLength, run.Length + 1);
+            var fence = new string('\u0060', fenceLength);
+            var extensionStart = reference.File.LastIndexOf('.');
+            var extension = extensionStart >= 0 ? reference.File.Substring(extensionStart).ToLowerInvariant() : string.Empty;
+            var language = extension switch
+            {
+                ".cs" => "csharp",
+                ".shader" or ".hlsl" or ".cginc" or ".compute" => "hlsl",
+                _ => string.Empty
+            };
+            markdown.Append('\n').Append(fence).Append(language).Append('\n').Append(reference.Code);
+            if (!reference.Code.EndsWith("\n", StringComparison.Ordinal))
+                markdown.Append('\n');
+            markdown.Append(fence).Append('\n');
         }
     }
 }

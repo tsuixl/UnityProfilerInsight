@@ -174,8 +174,11 @@ namespace Tsui.ProfilerInsight.Tests.Preview
                 CodeReferences = new[]
                 {
                     new CodeReference("Packages/com.tsui.profiler-insight/Editor/Models/AIAnalysisReport.cs", 45,
-                        "An available package script for previewing line navigation."),
-                    new CodeReference("Assets/Scripts/EnemySpawner.cs", 28, "Enemy instantiation occurs here in the sample report."),
+                        "Path normalization continues for input that is already invalid.",
+                        "Reject empty or whitespace-only input before normalizing the path.",
+                        "if (string.IsNullOrWhiteSpace(file))\n{\n\t// 跳过空路径。\n\treturn null;\n}"),
+                    new CodeReference("Assets/Scripts/EnemySpawner.cs", 28, "Enemy instantiation occurs here in the sample report.",
+                        "Prewarm a pool and reuse inactive enemies during gameplay."),
                     new CodeReference("Packages/com.tsui.profiler-insight/Editor/UI/Views/AIReportView.cs", 0,
                         "An available script without a specific line.")
                 },

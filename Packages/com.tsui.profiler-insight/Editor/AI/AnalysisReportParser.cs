@@ -9,8 +9,9 @@ namespace Tsui.ProfilerInsight.AI
 {
     internal static class AnalysisReportParser
     {
-        internal const int MaxLength = 65536;
+        internal const int MaxLength = 131072;
         private const string CodeFence = "```";
+        private const string TruncatedCode = "\n// … truncated";
         private const string SchemaStart = "{\"type\":\"object\",\"additionalProperties\":false," +
             "\"required\":[\"title\",\"severity\",\"confidence\",\"evidence\",\"inference\",\"suggestions\",\"verification\"";
         private const string ReportProperties = "],\"properties\":{\"title\":{\"type\":\"string\"}," +
@@ -23,8 +24,9 @@ namespace Tsui.ProfilerInsight.AI
         internal const string Schema = SchemaStart + ReportProperties + "}}";
         internal const string SourceSchema = SchemaStart + ",\"codeReferences\"" + ReportProperties +
             ",\"codeReferences\":{\"type\":\"array\",\"minItems\":0,\"maxItems\":8,\"items\":{" +
-            "\"type\":\"object\",\"additionalProperties\":false,\"required\":[\"file\",\"line\",\"note\"]," +
-            "\"properties\":{\"file\":{\"type\":\"string\"},\"line\":{\"type\":\"integer\"},\"note\":{\"type\":\"string\"}}}}}}";
+            "\"type\":\"object\",\"additionalProperties\":false,\"required\":[\"file\",\"line\",\"note\",\"fix\",\"code\"]," +
+            "\"properties\":{\"file\":{\"type\":\"string\"},\"line\":{\"type\":\"integer\"},\"note\":{\"type\":\"string\"}," +
+            "\"fix\":{\"type\":\"string\"},\"code\":{\"type\":\"string\"}}}}}}";
 
         private static readonly string[] TextFields = { "title", "severity", "confidence", "inference", "verification" };
         private static readonly string[] ListFields = { "evidence", "suggestions" };
@@ -116,15 +118,21 @@ namespace Tsui.ProfilerInsight.AI
                 try
                 {
                     var fields = JsonFields.ReadObject(entry);
-                    if (fields.Count != 3 || !fields.TryGetValue("file", out var rawFile) ||
+                    if (!fields.TryGetValue("file", out var rawFile) ||
                         !fields.TryGetValue("line", out var rawLine) || !fields.TryGetValue("note", out var rawNote) ||
                         !int.TryParse(rawLine, NumberStyles.AllowLeadingSign, CultureInfo.InvariantCulture, out var line))
+                        continue;
+                    var hasFix = fields.TryGetValue("fix", out var rawFix);
+                    var hasCode = fields.TryGetValue("code", out var rawCode);
+                    if (fields.Count != 3 + (hasFix ? 1 : 0) + (hasCode ? 1 : 0))
                         continue;
                     var file = CodeReference.NormalizeFile(JsonFields.ReadString(rawFile));
                     var note = JsonFields.ReadString(rawNote).Trim();
                     if (file == null || note.Length == 0)
                         continue;
-                    references.Add(new CodeReference(file, Math.Max(0, line), note));
+                    var fix = ReadOptionalString(rawFix).Trim();
+                    var code = CleanCode(ReadOptionalString(rawCode));
+                    references.Add(new CodeReference(file, Math.Max(0, line), note, fix, code));
                     if (references.Count == AIAnalysisReport.MaxCodeReferences)
                         break;
                 }
@@ -134,6 +142,38 @@ namespace Tsui.ProfilerInsight.AI
                 }
             }
             return references.AsReadOnly();
+        }
+
+        private static string ReadOptionalString(string value) =>
+            value == null || value == "null" ? string.Empty : JsonFields.ReadString(value);
+
+        private static string CleanCode(string code)
+        {
+            var lines = code.Replace("\r\n", "\n").Replace('\r', '\n').Split('\n');
+            var first = Array.FindIndex(lines, line => !string.IsNullOrWhiteSpace(line));
+            if (first < 0)
+                return string.Empty;
+
+            var last = Array.FindLastIndex(lines, line => !string.IsNullOrWhiteSpace(line));
+            if (first < last && lines[first].TrimStart().StartsWith(CodeFence, StringComparison.Ordinal) &&
+                lines[last].Trim() == CodeFence)
+            {
+                first++;
+                last--;
+                while (first <= last && string.IsNullOrWhiteSpace(lines[first]))
+                    first++;
+                while (last >= first && string.IsNullOrWhiteSpace(lines[last]))
+                    last--;
+            }
+
+            code = string.Join("\n", lines, first, last - first + 1);
+            if (code.Length <= CodeReference.MaxCodeLength)
+                return code;
+
+            var length = CodeReference.MaxCodeLength - TruncatedCode.Length;
+            if (char.IsHighSurrogate(code[length - 1]))
+                length--;
+            return code.Substring(0, length) + TruncatedCode;
         }
 
         private static AIProviderException Invalid(string reason)

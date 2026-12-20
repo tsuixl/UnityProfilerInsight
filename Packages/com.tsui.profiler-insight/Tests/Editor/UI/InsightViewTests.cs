@@ -1,5 +1,6 @@
 using System.Globalization;
 using System.Linq;
+using System.Reflection;
 using NUnit.Framework;
 using Tsui.ProfilerInsight.Core;
 using Tsui.ProfilerInsight.Models;
@@ -189,6 +190,10 @@ namespace Tsui.ProfilerInsight.Tests.UI
             var title = view.Element.Q<Label>("report-title");
             Assert.That(title.style.unityFontStyleAndWeight.value, Is.Not.EqualTo(UnityEngine.FontStyle.Bold));
             Assert.That(title.ClassListContains("insight-report-title"), Is.True);
+            Assert.That(title.selection.isSelectable, Is.True);
+            var summary = view.Element.Query<Label>(className: "insight-report-text").ToList()
+                .Single(label => label.text == report.Summary);
+            Assert.That(summary.selection.isSelectable, Is.True);
             var locations = view.Element.Q("code-locations");
             Assert.That(locations, Is.Not.Null);
             var buttons = locations.Query<Button>(className: "insight-report-location").ToList();
@@ -197,8 +202,72 @@ namespace Tsui.ProfilerInsight.Tests.UI
             Assert.That(buttons[0].enableRichText, Is.False);
             Assert.That(buttons[1].enabledSelf, Is.False);
             Assert.That(buttons[1].tooltip, Is.EqualTo("This file is not available in the project."));
-            Assert.That(locations.Query<Label>().ToList().Single(label => label.text == report.CodeReferences[0].Note)
-                .enableRichText, Is.False);
+            var note = locations.Query<Label>().ToList().Single(label => label.text == report.CodeReferences[0].Note);
+            Assert.That(note.enableRichText, Is.False);
+            Assert.That(note.selection.isSelectable, Is.True);
+        }
+
+        [Test]
+        public void ShowsOptionalCodeFixesAndCopiesOriginalCode()
+        {
+            const string file = "Assets/Scripts/EnemySpawner.cs";
+            const string code = "if (enemy == null)\n{\n\treturn;\n}";
+            const string fix = "Return early when the enemy is unavailable.";
+            var view = new AIReportView(new ScrollView());
+            view.Bind(new AIAnalysisReport
+            {
+                UsedSource = true,
+                CodeReferences = new[]
+                {
+                    new CodeReference(file, 12, "Guard the enemy access.", fix, code),
+                    new CodeReference(file, 24, "Avoid repeated lookups.", "Cache the lookup result."),
+                    new CodeReference(file, 0, "Review the spawn logic.")
+                }
+            }, default, null, null);
+
+            var items = view.Element.Query<VisualElement>(className: "insight-report-location-item").ToList();
+            Assert.That(items.Count, Is.EqualTo(3));
+            var fixLabel = items[0].Q<Label>(className: "insight-report-fix");
+            Assert.That(fixLabel.text, Is.EqualTo("Fix: " + fix));
+            Assert.That(fixLabel.selection.isSelectable, Is.True);
+            Assert.That(fixLabel.style.unityFontStyleAndWeight.value, Is.Not.EqualTo(UnityEngine.FontStyle.Bold));
+            var block = items[0].Q<VisualElement>(className: "insight-report-code");
+            var codeLabel = block.Q<Label>(className: "insight-report-code__text");
+            Assert.That(codeLabel.text, Is.EqualTo(code.Replace("\t", "    ")));
+            Assert.That(codeLabel.enableRichText, Is.False);
+            Assert.That(codeLabel.selection.isSelectable, Is.True);
+            Assert.That(items[1].Q<Label>(className: "insight-report-fix").text, Is.EqualTo("Fix: Cache the lookup result."));
+            Assert.That(items[1].Q(className: "insight-report-code"), Is.Null);
+            Assert.That(items[2].Q(className: "insight-report-fix"), Is.Null);
+            Assert.That(items[2].Q(className: "insight-report-code"), Is.Null);
+
+            var copy = block.Q<Button>(className: "insight-report-code__copy");
+            Assert.That(copy.text, Is.EqualTo("Copy"));
+            // 直接调用 Clickable 的回调，无需挂载面板或等待模拟点击。
+            var invoke = typeof(Clickable).GetMethod("Invoke", BindingFlags.Instance | BindingFlags.NonPublic);
+            Assert.That(invoke, Is.Not.Null);
+            var previousClipboard = EditorGUIUtility.systemCopyBuffer;
+            try
+            {
+                EditorGUIUtility.systemCopyBuffer = "Before copying code";
+                invoke.Invoke(copy.clickable, new object[] { null });
+                Assert.That(EditorGUIUtility.systemCopyBuffer, Is.EqualTo(code));
+            }
+            finally
+            {
+                EditorGUIUtility.systemCopyBuffer = previousClipboard;
+            }
+        }
+
+        [TestCase("abcdef", 1, 4, "bcd")]
+        [TestCase("abcdef", 4, 1, "bcd")]
+        [TestCase("abcdef", -3, 20, "abcdef")]
+        [TestCase("abcdef", 7, 20, "")]
+        [TestCase("abcdef", 3, 3, "")]
+        [TestCase(null, 0, 1, "")]
+        public void SelectedTextHandlesEitherDirectionAndClampsIndices(string text, int cursorIndex, int selectIndex, string expected)
+        {
+            Assert.That(AIReportView.GetSelectedText(text, cursorIndex, selectIndex), Is.EqualTo(expected));
         }
 
         [TestCase(true)]

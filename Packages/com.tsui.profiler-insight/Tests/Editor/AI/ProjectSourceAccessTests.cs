@@ -229,11 +229,22 @@ namespace Tsui.ProfilerInsight.Tests.AI
         }
 
         [Test]
+        public void IncludesWholeFileAtFourHundredLinesWithHelperMethod()
+        {
+            Write("Assets/Foo.cs", "class Foo\n{\n    void Update() { Reuse(); }\n    void Reuse() { }\n}\n" +
+                string.Join("\n", Enumerable.Repeat("// line", 395)));
+
+            Assert.That(Build("Foo.Update()"), Does.StartWith("--- Assets/Foo.cs (lines 1-400, whole file) for marker \"Foo.Update()\"\n")
+                .And.Contain("4:     void Reuse() { }\n").And.EndWith("400: // line\n"));
+        }
+
+        [Test]
         public void ExcerptPrefersFileNameAndBalancesBracesIgnoringCommentsAndStrings()
         {
             Write("Assets/Unexpected.cs", "class Foo { }");
             Write("Packages/Foo.cs", "class Foo\n{\n    void Update()\n    {\n        if (enabled)\n        {\n" +
-                "            Print(\"}\"); // }\n        }\n    }\n    void Other() { }\n}\n");
+                "            Print(\"}\"); // }\n        }\n    }\n    void Other() { }\n}\n" +
+                string.Join("\n", Enumerable.Repeat("// line", 390)));
             var excerpt = Build("Game.Foo.Update() [Coroutine: \"MoveNext\"\n]");
             Assert.That(excerpt, Does.StartWith("--- Packages/Foo.cs (lines 3-9)")
                 .And.Contain("marker \"Game.Foo.Update() [Coroutine: \\\"MoveNext\\\"\\u000a]\"")
@@ -243,7 +254,7 @@ namespace Tsui.ProfilerInsight.Tests.AI
         [Test]
         public void FallsBackToTypeDeclarationAndFirstEightyLinesWhenMethodIsMissing()
         {
-            Write("Assets/Unexpected.cs", "public struct Foo\n" + string.Join("\n", Enumerable.Repeat("// line", 100)));
+            Write("Assets/Unexpected.cs", "public struct Foo\n" + string.Join("\n", Enumerable.Repeat("// line", 400)));
             Assert.That(Build("Foo.Missing()"), Does.StartWith("--- Assets/Unexpected.cs (lines 1-80)")
                 .And.EndWith("80: // line\n"));
         }
@@ -263,24 +274,66 @@ namespace Tsui.ProfilerInsight.Tests.AI
             };
 
             Assert.That(SourceExcerpts.Build(frame, access, CancellationToken.None),
-                Does.StartWith("--- Assets/B.cs (lines 5-5)").And.Contain("5:         void Update() { Work(); }")
+                Does.StartWith("--- Assets/B.cs (lines 1-7, whole file)").And.Contain("5:         void Update() { Work(); }")
                     .And.Not.Contain("Camera").And.Not.Contain("Wrong"));
+        }
+
+        [Test]
+        public void FallsBackToMethodWhenWholeFileExceedsRemainingBudget()
+        {
+            Write("Assets/Foo.cs", "class Foo\n{\n    void Update() { }\n}\n// " + new string('a', 30000));
+            Write("Assets/Bar.cs", "class Bar\n{\n    void Update() { Work(); }\n}\n// " + new string('b', 12000));
+            var frame = new FrameAnalysis
+            {
+                TopMarkers = new[]
+                {
+                    new MarkerDelta { Name = "Foo.Update()", SelfMs = 2 },
+                    new MarkerDelta { Name = "Bar.Update()", SelfMs = 1 }
+                }
+            };
+
+            Assert.That(SourceExcerpts.Build(frame, access, CancellationToken.None),
+                Does.StartWith("--- Assets/Foo.cs (lines 1-5, whole file)")
+                    .And.Contain("--- Assets/Bar.cs (lines 3-3) for marker \"Bar.Update()\"\n")
+                    .And.EndWith("3:     void Update() { Work(); }\n"));
+        }
+
+        [Test]
+        public void IncludesWholeFileOnlyOnceWhenMultipleHotspotTypesShareIt()
+        {
+            Write("Assets/Foo.cs", "class Foo\n{\n    void Update() { }\n}\nclass Bar\n{\n    void Render() { }\n}\n");
+            var frame = new FrameAnalysis
+            {
+                TopMarkers = new[]
+                {
+                    new MarkerDelta { Name = "Bar.Render()", SelfMs = 1 },
+                    new MarkerDelta { Name = "Foo.Update()", SelfMs = 2 }
+                }
+            };
+
+            var excerpt = SourceExcerpts.Build(frame, access, CancellationToken.None);
+            Assert.That(excerpt.Split('\n').Where(line => line.StartsWith("---", StringComparison.Ordinal)),
+                Is.EqualTo(new[] { "--- Assets/Foo.cs (lines 1-8, whole file) for marker \"Foo.Update()\"" }));
+            Assert.That(excerpt, Does.Contain("3:     void Update() { }\n").And.Contain("7:     void Render() { }\n"));
         }
 
         [Test]
         public void BoundsMethodsAndTotalExcerptSizeWithoutSpendingToolBudget()
         {
             Write("Assets/Foo.cs", "class Foo\n{\nvoid Update()\n{\n" +
-                string.Join("\n", Enumerable.Repeat("Work();", 160)) + "\n}\n}");
+                string.Join("\n", Enumerable.Repeat("Work();", 160)) + "\n}\n}\n" +
+                string.Join("\n", Enumerable.Repeat("// line", 235)));
             Assert.That(Build("Foo.Update()"), Does.StartWith("--- Assets/Foo.cs (lines 3-152)")
                 .And.EndWith("152: Work();\n"));
 
-            Write("Assets/Foo.cs", "class Foo\n" + new string('x', 25000));
+            Write("Assets/Foo.cs", "class Foo\n" + new string('x', 45000));
             for (var i = 0; i < 30; i++)
                 Assert.That(access.ListDirectory("Assets"), Does.Contain("Foo.cs"));
 
             var excerpt = Build("Foo.Update()");
-            Assert.That(excerpt.Length, Is.LessThanOrEqualTo(SourceExcerpts.MaxLength));
+            Assert.That(SourceExcerpts.MaxLength, Is.EqualTo(40000));
+            Assert.That(excerpt.Length, Is.EqualTo(SourceExcerpts.MaxLength));
+            Assert.That(excerpt, Does.StartWith("--- Assets/Foo.cs (lines 1-2)"));
             Assert.That(excerpt, Does.EndWith("Source excerpts truncated.\n"));
             Assert.That(access.ReadFile("Assets/Foo.cs"), Is.EqualTo(ProjectSourceAccess.BudgetExhausted));
         }
@@ -342,7 +395,7 @@ namespace Tsui.ProfilerInsight.Tests.AI
             if (enabled && hasRoot)
             {
                 Assert.That(received.Source.ProjectRoot, Is.EqualTo(root));
-                Assert.That(received.Prompt, Does.Contain("Source excerpts:\n--- Assets/Foo.cs (lines 3-3)")
+                Assert.That(received.Prompt, Does.Contain("Source excerpts:\n--- Assets/Foo.cs (lines 1-4, whole file)")
                     .And.Contain("3: void Update() { Work(); }"));
                 Assert.That(received.Schema, Is.EqualTo(AnalysisReportParser.SourceSchema));
             }

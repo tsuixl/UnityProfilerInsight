@@ -69,6 +69,12 @@
     font-size: 14px;
 }
 
+.insight-report-location-item {
+    min-width: 0;
+    margin-top: 6px;
+    margin-bottom: 4px;
+}
+
 .insight-report-location {
     align-self: flex-start;
     max-width: 100%;
@@ -79,6 +85,30 @@
     white-space: nowrap;
     -unity-text-align: middle-left;
     -unity-font-style: normal;
+}
+
+.insight-report-fix {
+    margin-top: 2px;
+}
+
+.insight-report-code {
+    min-width: 0;
+    margin-top: 4px;
+    padding: 4px 6px;
+    border-width: 1px;
+    border-radius: 4px;
+    border-color: var(--unity-colors-default-border);
+    background-color: var(--unity-colors-helpbox-background);
+}
+
+.insight-report-code__text {
+    min-width: 0;
+    white-space: normal;
+}
+
+.insight-report-code__copy {
+    align-self: flex-end;
+    margin-right: 0;
 }
 
 .insight-report-actions {

@@ -11,8 +11,9 @@ namespace Tsui.ProfilerInsight.AI
 {
     internal static class SourceExcerpts
     {
-        public const int MaxLength = 24000;
+        public const int MaxLength = 40000;
         private const int MaxTypes = 5;
+        private const int MaxWholeFileLines = 400;
         private const int MaxMethodLines = 150;
         private const int FallbackLines = 80;
         private const string Truncated = "Source excerpts truncated.\n";
@@ -46,17 +47,34 @@ namespace Tsui.ProfilerInsight.AI
                 LocateFiles(hotspots, files, cancellation);
 
                 var result = new StringBuilder();
+                var wholeFiles = new HashSet<string>(StringComparer.Ordinal);
                 foreach (var hotspot in hotspots)
                 {
                     cancellation.ThrowIfCancellationRequested();
-                    if (hotspot.File == null ||
+                    if (hotspot.File == null || wholeFiles.Contains(hotspot.File.FullName) ||
                         !ProjectSourceAccess.TryReadLines(hotspot.File, cancellation, out var lines, out _) ||
                         lines.Count == 0)
                         continue;
 
+                    var path = access.RelativePath(hotspot.File);
+                    var marker = AnalysisPrompt.MarkerName(hotspot.Marker);
+                    if (lines.Count <= MaxWholeFileLines)
+                    {
+                        var previousLength = result.Length;
+                        result.Append(FormattableString.Invariant(
+                            $"--- {path} (lines 1-{lines.Count}, whole file) for marker {marker}\n"));
+                        ProjectSourceAccess.AppendLines(result, lines, 0, lines.Count, cancellation);
+                        if (result.Length <= MaxLength)
+                        {
+                            wholeFiles.Add(hotspot.File.FullName);
+                            continue;
+                        }
+                        result.Length = previousLength;
+                    }
+
                     var (start, count) = FindMethod(lines, hotspot.Method, cancellation);
                     result.Append(FormattableString.Invariant(
-                        $"--- {access.RelativePath(hotspot.File)} (lines {start + 1}-{start + count}) for marker {AnalysisPrompt.MarkerName(hotspot.Marker)}\n"));
+                        $"--- {path} (lines {start + 1}-{start + count}) for marker {marker}\n"));
                     ProjectSourceAccess.AppendLines(result, lines, start, count, cancellation);
                     if (result.Length > MaxLength)
                     {
