@@ -177,6 +177,8 @@ namespace Tsui.ProfilerInsight.Tests.UI
             var report = new AIAnalysisReport
             {
                 Title = "主线程耗时增加",
+                Summary = "Spawn work increased the frame time.",
+                Cause = "Spawn ran nine times.\nEach spawn allocated a new object.",
                 UsedSource = true,
                 CodeReferences = new[]
                 {
@@ -191,9 +193,12 @@ namespace Tsui.ProfilerInsight.Tests.UI
             Assert.That(title.style.unityFontStyleAndWeight.value, Is.Not.EqualTo(UnityEngine.FontStyle.Bold));
             Assert.That(title.ClassListContains("insight-report-title"), Is.True);
             Assert.That(title.selection.isSelectable, Is.True);
-            var summary = view.Element.Query<Label>(className: "insight-report-text").ToList()
-                .Single(label => label.text == report.Summary);
-            Assert.That(summary.selection.isSelectable, Is.True);
+            var reportText = view.Element.Query<Label>(className: "insight-report-text").ToList();
+            Assert.That(reportText.Single(label => label.text == report.StatusLine).selection.isSelectable, Is.True);
+            Assert.That(reportText.Single(label => label.text == report.Summary).selection.isSelectable, Is.True);
+            Assert.That(reportText.Single(label => label.text == report.Cause).selection.isSelectable, Is.True);
+            Assert.That(view.Element.Query<Label>(className: "insight-report-heading").ToList().Select(label => label.text),
+                Is.EqualTo(new[] { "Summary", "Cause", "Code", "Solution" }));
             var locations = view.Element.Q("code-locations");
             Assert.That(locations, Is.Not.Null);
             var buttons = locations.Query<Button>(className: "insight-report-location").ToList();
@@ -207,8 +212,43 @@ namespace Tsui.ProfilerInsight.Tests.UI
             Assert.That(note.selection.isSelectable, Is.True);
         }
 
+        [TestCase("Lin Example", "a1b2c3d", "2026-12-20", "History available.", "Introduced by Lin Example · a1b2c3d · 2026-12-20")]
+        [TestCase("Lin Example", "", "2026-12-20", "", "Introduced by Lin Example · 2026-12-20")]
+        [TestCase("Lin Example", "a1b2c3d", "", "", "Introduced by Lin Example · a1b2c3d")]
+        [TestCase("Lin Example", "", "", "", "Introduced by Lin Example")]
+        [TestCase("", "", "", "History unavailable.", "")]
+        [TestCase("", "", "", "", "")]
+        public void ShowsTraceDetailsWhenAvailable(string author, string revision, string date, string traceNote, string attribution)
+        {
+            var view = new AIReportView(new ScrollView());
+            view.Bind(new AIAnalysisReport
+            {
+                UsedSource = true,
+                CodeReferences = new[]
+                {
+                    new CodeReference("Assets/Foo.cs", 12, "Allocates a buffer.",
+                        author: author, revision: revision, date: date, traceNote: traceNote)
+                }
+            }, default, null, null);
+
+            var trace = view.Element.Q("code-locations").Query<Label>(className: "insight-report-trace").ToList();
+            Assert.That(trace.Select(label => label.text),
+                Is.EqualTo(new[] { attribution, traceNote }.Where(line => line.Length > 0)));
+            Assert.That(trace.All(label => label.selection.isSelectable), Is.True);
+        }
+
         [Test]
-        public void ShowsOptionalCodeFixesAndCopiesOriginalCode()
+        public void OmitsTheSummarySectionForLegacyReports()
+        {
+            var view = new AIReportView(new ScrollView());
+            view.Bind(new AIAnalysisReport { Summary = string.Empty, Cause = "Legacy explanation." }, default, null, null);
+
+            Assert.That(view.Element.Query<Label>(className: "insight-report-heading").ToList().Select(label => label.text),
+                Is.EqualTo(new[] { "Cause", "Solution" }));
+        }
+
+        [Test]
+        public void ShowsOrderedSolutionWithCodeFixesAndCopiesOriginalCode()
         {
             const string file = "Assets/Scripts/EnemySpawner.cs";
             const string code = "if (enemy == null)\n{\n\treturn;\n}";
@@ -217,16 +257,28 @@ namespace Tsui.ProfilerInsight.Tests.UI
             view.Bind(new AIAnalysisReport
             {
                 UsedSource = true,
+                Solution = new[] { "Guard the enemy access.", "Reuse the lookup result." },
+                Verification = "Capture the next spawn wave.",
                 CodeReferences = new[]
                 {
                     new CodeReference(file, 12, "Guard the enemy access.", fix, code),
                     new CodeReference(file, 24, "Avoid repeated lookups.", "Cache the lookup result."),
-                    new CodeReference(file, 0, "Review the spawn logic.")
+                    new CodeReference(file, 0, "Review the spawn logic."),
+                    new CodeReference(file, 36, "Clear the buffer.", code: "buffer.Clear();")
                 }
             }, default, null, null);
 
-            var items = view.Element.Query<VisualElement>(className: "insight-report-location-item").ToList();
+            var locations = view.Element.Q("code-locations");
+            Assert.That(locations.Q(className: "insight-report-fix"), Is.Null);
+            Assert.That(locations.Q(className: "insight-report-code"), Is.Null);
+            var solution = view.Element.Q("report-solution");
+            Assert.That(solution.Children().OfType<Label>().Select(label => label.text),
+                Is.EqualTo(new[] { "Solution", "1. Guard the enemy access.", "2. Reuse the lookup result.", "Verify: Capture the next spawn wave." }));
+            Assert.That(((Label)solution[solution.childCount - 1]).text, Is.EqualTo("Verify: Capture the next spawn wave."));
+            var items = solution.Query<VisualElement>(className: "insight-report-location-item").ToList();
             Assert.That(items.Count, Is.EqualTo(3));
+            Assert.That(items.Select(item => item.Q<Button>(className: "insight-report-location").text),
+                Is.EqualTo(new[] { file + ":12", file + ":24", file + ":36" }));
             var fixLabel = items[0].Q<Label>(className: "insight-report-fix");
             Assert.That(fixLabel.text, Is.EqualTo("Fix: " + fix));
             Assert.That(fixLabel.selection.isSelectable, Is.True);
@@ -239,7 +291,7 @@ namespace Tsui.ProfilerInsight.Tests.UI
             Assert.That(items[1].Q<Label>(className: "insight-report-fix").text, Is.EqualTo("Fix: Cache the lookup result."));
             Assert.That(items[1].Q(className: "insight-report-code"), Is.Null);
             Assert.That(items[2].Q(className: "insight-report-fix"), Is.Null);
-            Assert.That(items[2].Q(className: "insight-report-code"), Is.Null);
+            Assert.That(items[2].Q<Label>(className: "insight-report-code__text").text, Is.EqualTo("buffer.Clear();"));
 
             var copy = block.Q<Button>(className: "insight-report-code__copy");
             Assert.That(copy.text, Is.EqualTo("Copy"));
@@ -299,7 +351,7 @@ namespace Tsui.ProfilerInsight.Tests.UI
             {
                 Assert.That(locations, Is.Not.Null);
                 Assert.That(locations.Query<Label>().ToList().Select(label => label.text),
-                    Is.EqualTo(new[] { "Code Locations", "No code locations were reported." }));
+                    Is.EqualTo(new[] { "Code", "No code locations were reported." }));
             }
             else
                 Assert.That(locations, Is.Null);

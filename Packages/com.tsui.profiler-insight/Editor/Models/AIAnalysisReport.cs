@@ -10,13 +10,18 @@ namespace Tsui.ProfilerInsight.Models
     {
         internal const int MaxCodeLength = 8000;
 
-        public CodeReference(string file, int line, string note, string fix = "", string code = "")
+        public CodeReference(string file, int line, string note, string fix = "", string code = "",
+            string author = "", string revision = "", string date = "", string traceNote = "")
         {
             File = file;
             Line = line;
             Note = note;
             Fix = fix ?? string.Empty;
             Code = code ?? string.Empty;
+            Author = author ?? string.Empty;
+            Revision = revision ?? string.Empty;
+            Date = date ?? string.Empty;
+            TraceNote = traceNote ?? string.Empty;
         }
 
         public string File { get; }
@@ -24,6 +29,23 @@ namespace Tsui.ProfilerInsight.Models
         public string Note { get; }
         public string Fix { get; }
         public string Code { get; }
+        public string Author { get; }
+        public string Revision { get; }
+        public string Date { get; }
+        public string TraceNote { get; }
+
+        internal string Location => Line == 0 ? File : FormattableString.Invariant($"{File}:{Line}");
+        internal bool HasFix => Fix.Length != 0 || Code.Length != 0;
+
+        internal string GetAttribution()
+        {
+            if (Author.Length == 0)
+                return string.Empty;
+
+            return $"Introduced by {Author}" +
+                (Revision.Length == 0 ? string.Empty : $" · {Revision}") +
+                (Date.Length == 0 ? string.Empty : $" · {Date}");
+        }
 
         internal static string NormalizeFile(string file)
         {
@@ -56,9 +78,9 @@ namespace Tsui.ProfilerInsight.Models
         public string Title { get; set; }
         public string Severity { get; set; }
         public string Confidence { get; set; }
-        public IReadOnlyList<string> Evidence { get; set; } = Array.Empty<string>();
-        public string Inference { get; set; }
-        public IReadOnlyList<string> Suggestions { get; set; } = Array.Empty<string>();
+        public string Summary { get; set; } = string.Empty;
+        public string Cause { get; set; }
+        public IReadOnlyList<string> Solution { get; set; } = Array.Empty<string>();
         public string Verification { get; set; }
         public string ProviderName { get; set; }
         public string ModelName { get; set; }
@@ -66,17 +88,19 @@ namespace Tsui.ProfilerInsight.Models
         public bool UsedSource { get; set; }
         public IReadOnlyList<CodeReference> CodeReferences { get; set; } = Array.Empty<CodeReference>();
 
-        public string Summary => $"Severity: {Severity}    Confidence: {Confidence}    Frame {FrameIndex.ToString(CultureInfo.InvariantCulture)}" +
+        public string StatusLine => $"Severity: {Severity}    Confidence: {Confidence}    Frame {FrameIndex.ToString(CultureInfo.InvariantCulture)}" +
             (string.IsNullOrEmpty(ProviderName) ? string.Empty : $"    {ProviderName} · {ModelName}");
 
-        internal string ValidationError()
+        internal string ValidationError(bool allowEmptySummary = false)
         {
-            if (string.IsNullOrWhiteSpace(Title) || string.IsNullOrWhiteSpace(Inference) || string.IsNullOrWhiteSpace(Verification))
-                return "Title, inference, and verification must each contain text.";
+            if (!allowEmptySummary && string.IsNullOrWhiteSpace(Summary))
+                return "Summary must contain text.";
+            if (string.IsNullOrWhiteSpace(Title) || string.IsNullOrWhiteSpace(Cause) || string.IsNullOrWhiteSpace(Verification))
+                return "Title, cause, and verification must each contain text.";
             if (!IsLevel(Severity) || !IsLevel(Confidence))
                 return "Severity and confidence must each be low, medium, or high.";
-            if (!IsTextList(Evidence) || !IsTextList(Suggestions))
-                return "Evidence and suggestions must each contain 1 to 8 non-empty strings.";
+            if (!IsTextList(Solution))
+                return "Solution must contain 1 to 8 non-empty strings.";
             if (CodeReferences == null || CodeReferences.Count > MaxCodeReferences)
                 return "Code references must contain at most 8 entries.";
             foreach (var reference in CodeReferences)
@@ -107,37 +131,49 @@ namespace Tsui.ProfilerInsight.Models
         {
             var markdown = new StringBuilder();
             markdown.Append("# ").Append(Title).Append("\n\n");
-            markdown.Append(Summary).Append("\n\n## Evidence\n\n");
-            foreach (var item in Evidence)
-                markdown.Append("- ").Append(item).Append('\n');
+            markdown.Append(StatusLine).Append("\n\n");
+            if (!string.IsNullOrEmpty(Summary))
+                markdown.Append("## Summary\n\n").Append(Summary).Append("\n\n");
+            markdown.Append("## Cause\n\n").Append(Cause).Append('\n');
 
             if (UsedSource)
             {
-                markdown.Append("\n## Code Locations\n\n");
+                markdown.Append("\n## Code\n");
                 if (CodeReferences.Count == 0)
-                    markdown.Append("No code locations were reported.\n");
-                for (var index = 0; index < CodeReferences.Count; index++)
+                    markdown.Append("\nNo code locations were reported.\n");
+                foreach (var reference in CodeReferences)
                 {
-                    if (index > 0)
-                        markdown.Append('\n');
-                    var reference = CodeReferences[index];
-                    markdown.Append("### `").Append(reference.File);
-                    // 行号为 0 表示模型没给行号，只写路径
-                    if (reference.Line > 0)
-                        markdown.Append(':').Append(reference.Line.ToString(CultureInfo.InvariantCulture));
-                    markdown.Append("`\n\n").Append(reference.Note).Append('\n');
-                    if (reference.Fix.Length > 0)
-                        markdown.Append("\n**Fix:** ").Append(reference.Fix).Append('\n');
-                    if (reference.Code.Length > 0)
-                        AppendCode(markdown, reference);
+                    AppendLocation(markdown, reference);
+                    markdown.Append('\n').Append(reference.Note).Append('\n');
+                    var attribution = reference.GetAttribution();
+                    if (attribution.Length > 0)
+                        markdown.Append('\n').Append(attribution).Append('\n');
+                    if (reference.TraceNote.Length > 0)
+                        markdown.Append('\n').Append(reference.TraceNote).Append('\n');
                 }
             }
 
-            markdown.Append("\n## Inference\n\n").Append(Inference).Append("\n\n## Suggestions\n\n");
-            foreach (var item in Suggestions)
-                markdown.Append("- ").Append(item).Append('\n');
+            markdown.Append("\n## Solution\n\n");
+            for (var index = 0; index < Solution.Count; index++)
+                markdown.Append((index + 1).ToString(CultureInfo.InvariantCulture)).Append(". ").Append(Solution[index]).Append('\n');
 
-            return markdown.Append("\n## Verification\n\n").Append(Verification).Append('\n').ToString();
+            foreach (var reference in CodeReferences)
+            {
+                if (!reference.HasFix)
+                    continue;
+                AppendLocation(markdown, reference);
+                if (reference.Fix.Length > 0)
+                    markdown.Append("\n**Fix:** ").Append(reference.Fix).Append('\n');
+                if (reference.Code.Length > 0)
+                    AppendCode(markdown, reference);
+            }
+
+            return markdown.Append("\n**Verify:** ").Append(Verification).Append('\n').ToString();
+        }
+
+        private static void AppendLocation(StringBuilder markdown, CodeReference reference)
+        {
+            markdown.Append("\n### `").Append(reference.Location).Append("`\n");
         }
 
         private static void AppendCode(StringBuilder markdown, CodeReference reference)

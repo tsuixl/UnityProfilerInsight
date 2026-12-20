@@ -176,20 +176,20 @@ namespace Tsui.ProfilerInsight.Tests.Preview
                     new CodeReference("Packages/com.tsui.profiler-insight/Editor/Models/AIAnalysisReport.cs", 45,
                         "Path normalization continues for input that is already invalid.",
                         "Reject empty or whitespace-only input before normalizing the path.",
-                        "if (string.IsNullOrWhiteSpace(file))\n{\n\t// 跳过空路径。\n\treturn null;\n}"),
+                        "if (string.IsNullOrWhiteSpace(file))\n{\n\t// 跳过空路径。\n\treturn null;\n}",
+                        author: "Lin Example", revision: "a1b2c3d", date: "2026-12-18",
+                        traceNote: "The path normalization change introduced this branch."),
                     new CodeReference("Assets/Scripts/EnemySpawner.cs", 28, "Enemy instantiation occurs here in the sample report.",
                         "Prewarm a pool and reuse inactive enemies during gameplay."),
                     new CodeReference("Packages/com.tsui.profiler-insight/Editor/UI/Views/AIReportView.cs", 0,
                         "An available script without a specific line.")
                 },
-                Evidence = new[]
-                {
-                    FormattableString.Invariant($"The main thread took {frame.FrameMs:F1} ms against a {frame.BaselineMs:F1} ms baseline."),
-                    "EnemySpawner.Update() calls Object.Instantiate and allocates managed memory.",
-                    "Canvas.BuildBatch also appears on the main thread in the same frame."
-                },
-                Inference = "Creating several enemies in one update likely concentrates instantiation and UI work in a single frame.",
-                Suggestions = new[]
+                Summary = "Spawning several enemies in one update likely caused the spike. Prewarm an enemy pool and spread spawns across frames.",
+                Cause = FormattableString.Invariant($"The main thread took {frame.FrameMs:F1} ms against a {frame.BaselineMs:F1} ms baseline.") +
+                    "\nEnemySpawner.Update() calls Object.Instantiate and allocates managed memory." +
+                    "\nCanvas.BuildBatch also appears on the main thread in the same frame." +
+                    "\n\nCreating several enemies in one update likely concentrates instantiation and UI work in a single frame.",
+                Solution = new[]
                 {
                     "Prewarm and reuse enemy instances through an object pool.",
                     "Spread spawn requests across multiple frames and batch UI updates."

@@ -46,13 +46,13 @@ namespace Tsui.ProfilerInsight.UI.Views
             var title = AddText(report.Title);
             title.name = "report-title";
             title.AddToClassList("insight-report-title");
-            AddText(report.Summary);
-            AddSection("Evidence", report.Evidence, true);
+            AddText(report.StatusLine);
+            if (!string.IsNullOrEmpty(report.Summary))
+                AddText(report.Summary, parent: AddSection("Summary"));
+            AddText(report.Cause, parent: AddSection("Cause"));
             if (report.UsedSource)
                 AddCodeLocations(report.CodeReferences);
-            AddSection("Inference", new[] { report.Inference });
-            AddSection("Suggestions", report.Suggestions, true);
-            AddSection("Verification", new[] { report.Verification });
+            AddSolution(report);
 
             var actions = new VisualElement();
             actions.AddToClassList("insight-report-actions");
@@ -71,47 +71,72 @@ namespace Tsui.ProfilerInsight.UI.Views
             reanalyze.tooltip = tooltip;
         }
 
-        private void AddSection(string title, IEnumerable<string> lines, bool bulletList = false)
+        private VisualElement AddSection(string title, string name = null)
         {
-            AddText(title, true).AddToClassList("insight-report-heading");
-            foreach (var line in lines)
-                AddText(bulletList ? $"• {line}" : line);
+            var section = new VisualElement { name = name };
+            Element.Add(section);
+            AddText(title, true, section).AddToClassList("insight-report-heading");
+            return section;
         }
 
         private void AddCodeLocations(IReadOnlyList<CodeReference> references)
         {
-            var locations = new VisualElement { name = "code-locations" };
-            Element.Add(locations);
-            AddText("Code Locations", true, locations).AddToClassList("insight-report-heading");
+            var locations = AddSection("Code", "code-locations");
             if (references.Count == 0)
                 AddText("No code locations were reported.", parent: locations);
 
             foreach (var reference in references)
             {
-                var path = reference.Line == 0 ? reference.File : FormattableString.Invariant($"{reference.File}:{reference.Line}");
-                var button = new Button(() => OpenCodeLocation(reference))
-                {
-                    text = path,
-                    tooltip = path,
-                    enableRichText = false
-                };
-                button.AddToClassList("insight-report-location");
-                if (string.IsNullOrEmpty(AssetDatabase.AssetPathToGUID(ToAssetPath(reference.File), AssetPathToGUIDOptions.OnlyExistingAssets)))
-                {
-                    button.SetEnabled(false);
-                    button.tooltip = "This file is not available in the project.";
-                }
-
-                var item = new VisualElement();
-                item.AddToClassList("insight-report-location-item");
-                locations.Add(item);
-                item.Add(button);
+                var item = AddLocation(locations, reference);
                 AddText(reference.Note, parent: item);
-                if (!string.IsNullOrEmpty(reference.Fix))
+                var attribution = reference.GetAttribution();
+                if (attribution.Length > 0)
+                    AddText(attribution, parent: item).AddToClassList("insight-report-trace");
+                if (reference.TraceNote.Length > 0)
+                    AddText(reference.TraceNote, parent: item).AddToClassList("insight-report-trace");
+            }
+        }
+
+        private void AddSolution(AIAnalysisReport report)
+        {
+            var solution = AddSection("Solution", "report-solution");
+            for (var index = 0; index < report.Solution.Count; index++)
+                AddText(FormattableString.Invariant($"{index + 1}. {report.Solution[index]}"), parent: solution);
+
+            foreach (var reference in report.CodeReferences)
+            {
+                if (!reference.HasFix)
+                    continue;
+                var item = AddLocation(solution, reference);
+                if (reference.Fix.Length > 0)
                     AddText($"Fix: {reference.Fix}", parent: item).AddToClassList("insight-report-fix");
-                if (!string.IsNullOrEmpty(reference.Code))
+                if (reference.Code.Length > 0)
                     AddCodeBlock(item, reference.Code);
             }
+            AddText($"Verify: {report.Verification}", parent: solution);
+        }
+
+        private static VisualElement AddLocation(VisualElement parent, CodeReference reference)
+        {
+            var path = reference.Location;
+            var button = new Button(() => OpenCodeLocation(reference))
+            {
+                text = path,
+                tooltip = path,
+                enableRichText = false
+            };
+            button.AddToClassList("insight-report-location");
+            if (string.IsNullOrEmpty(AssetDatabase.AssetPathToGUID(ToAssetPath(reference.File), AssetPathToGUIDOptions.OnlyExistingAssets)))
+            {
+                button.SetEnabled(false);
+                button.tooltip = "This file is not available in the project.";
+            }
+
+            var item = new VisualElement();
+            item.AddToClassList("insight-report-location-item");
+            parent.Add(item);
+            item.Add(button);
+            return item;
         }
 
         private void AddCodeBlock(VisualElement parent, string code)

@@ -13,13 +13,13 @@ namespace Tsui.ProfilerInsight.AI
         private const string CodeFence = "```";
         private const string TruncatedCode = "\n// … truncated";
         private const string SchemaStart = "{\"type\":\"object\",\"additionalProperties\":false," +
-            "\"required\":[\"title\",\"severity\",\"confidence\",\"evidence\",\"inference\",\"suggestions\",\"verification\"";
+            "\"required\":[\"title\",\"severity\",\"confidence\",\"summary\",\"cause\",\"solution\",\"verification\"";
         private const string ReportProperties = "],\"properties\":{\"title\":{\"type\":\"string\"}," +
             "\"severity\":{\"type\":\"string\",\"enum\":[\"low\",\"medium\",\"high\"]}," +
             "\"confidence\":{\"type\":\"string\",\"enum\":[\"low\",\"medium\",\"high\"]}," +
-            "\"evidence\":{\"type\":\"array\",\"minItems\":1,\"maxItems\":8,\"items\":{\"type\":\"string\"}}," +
-            "\"inference\":{\"type\":\"string\"}," +
-            "\"suggestions\":{\"type\":\"array\",\"minItems\":1,\"maxItems\":8,\"items\":{\"type\":\"string\"}}," +
+            "\"summary\":{\"type\":\"string\"}," +
+            "\"cause\":{\"type\":\"string\"}," +
+            "\"solution\":{\"type\":\"array\",\"minItems\":1,\"maxItems\":8,\"items\":{\"type\":\"string\"}}," +
             "\"verification\":{\"type\":\"string\"}";
         internal const string Schema = SchemaStart + ReportProperties + "}}";
         internal const string SourceSchema = SchemaStart + ",\"codeReferences\"" + ReportProperties +
@@ -28,8 +28,7 @@ namespace Tsui.ProfilerInsight.AI
             "\"properties\":{\"file\":{\"type\":\"string\"},\"line\":{\"type\":\"integer\"},\"note\":{\"type\":\"string\"}," +
             "\"fix\":{\"type\":\"string\"},\"code\":{\"type\":\"string\"}}}}}}";
 
-        private static readonly string[] TextFields = { "title", "severity", "confidence", "inference", "verification" };
-        private static readonly string[] ListFields = { "evidence", "suggestions" };
+        private static readonly string[] TextFields = { "title", "severity", "confidence", "summary", "cause", "verification" };
 
         public static string GetSchema(bool sourceAllowed) => sourceAllowed ? SourceSchema : Schema;
 
@@ -65,17 +64,14 @@ namespace Tsui.ProfilerInsight.AI
             foreach (var name in TextFields)
                 if (!fields.TryGetValue(name, out var textValue) || textValue[0] != '"')
                     throw Invalid($"'{name}' must be a non-empty string.");
-            foreach (var name in ListFields)
-            {
-                if (!fields.TryGetValue(name, out var listValue) || listValue[0] != '[')
-                    throw Invalid($"'{name}' must contain 1 to 8 strings.");
-                var items = JsonFields.ReadArray(listValue);
-                if (items.Count < 1 || items.Count > 8 || items.Any(item => item[0] != '"'))
-                    throw Invalid($"'{name}' must contain 1 to 8 strings.");
-            }
+            if (!fields.TryGetValue("solution", out var listValue) || listValue[0] != '[')
+                throw Invalid("'solution' must contain 1 to 8 strings.");
+            var items = JsonFields.ReadArray(listValue);
+            if (items.Count < 1 || items.Count > 8 || items.Any(item => item[0] != '"'))
+                throw Invalid("'solution' must contain 1 to 8 strings.");
 
             var hasReferences = allowCodeReferences && fields.TryGetValue("codeReferences", out _);
-            if (fields.Count != TextFields.Length + ListFields.Length + (hasReferences ? 1 : 0))
+            if (fields.Count != TextFields.Length + 1 + (hasReferences ? 1 : 0))
                 throw Invalid("The response contained unexpected fields.");
 
             ReportFields decoded;
@@ -93,9 +89,9 @@ namespace Tsui.ProfilerInsight.AI
                 Title = decoded?.title,
                 Severity = decoded?.severity,
                 Confidence = decoded?.confidence,
-                Evidence = decoded?.evidence,
-                Inference = decoded?.inference,
-                Suggestions = decoded?.suggestions,
+                Summary = decoded?.summary,
+                Cause = decoded?.cause,
+                Solution = decoded?.solution,
                 Verification = decoded?.verification,
                 CodeReferences = hasReferences ? ReadCodeReferences(fields["codeReferences"]) : Array.Empty<CodeReference>()
             };
@@ -187,9 +183,9 @@ namespace Tsui.ProfilerInsight.AI
             public string title;
             public string severity;
             public string confidence;
-            public string[] evidence;
-            public string inference;
-            public string[] suggestions;
+            public string summary;
+            public string cause;
+            public string[] solution;
             public string verification;
         }
     }

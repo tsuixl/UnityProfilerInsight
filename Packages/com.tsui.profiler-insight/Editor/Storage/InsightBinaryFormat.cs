@@ -14,7 +14,8 @@ namespace Tsui.ProfilerInsight.Storage
         private const byte MarkerGcVersion = 2;
         private const byte SourceReportVersion = 3;
         private const byte FixReportVersion = 4;
-        private const byte Version = FixReportVersion;
+        private const byte SummaryReportVersion = 5;
+        private const byte Version = SummaryReportVersion;
         private const byte SessionType = 1;
         private const byte SnapshotType = 2;
         private const byte ReportType = 3;
@@ -210,9 +211,9 @@ namespace Tsui.ProfilerInsight.Storage
                 WriteString(writer, report.Title);
                 WriteString(writer, report.Severity);
                 WriteString(writer, report.Confidence);
-                WriteReportList(writer, report.Evidence);
-                WriteString(writer, report.Inference);
-                WriteReportList(writer, report.Suggestions);
+                WriteString(writer, report.Summary);
+                WriteString(writer, report.Cause);
+                WriteReportList(writer, report.Solution);
                 WriteString(writer, report.Verification);
                 writer.Write(report.UsedSource);
                 writer.Write(report.CodeReferences.Count);
@@ -223,6 +224,10 @@ namespace Tsui.ProfilerInsight.Storage
                     WriteString(writer, reference.Note);
                     WriteString(writer, reference.Fix);
                     WriteString(writer, reference.Code);
+                    WriteString(writer, reference.Author);
+                    WriteString(writer, reference.Revision);
+                    WriteString(writer, reference.Date);
+                    WriteString(writer, reference.TraceNote);
                 }
             });
         }
@@ -238,32 +243,49 @@ namespace Tsui.ProfilerInsight.Storage
                 ModelName = ReadString(reader, MaxMarkerNameBytes),
                 Title = ReadString(reader, MaxMarkerNameBytes),
                 Severity = ReadString(reader, 6),
-                Confidence = ReadString(reader, 6),
-                Evidence = ReadReportList(reader),
-                Inference = ReadString(reader, MaxMarkerNameBytes),
-                Suggestions = ReadReportList(reader),
-                Verification = ReadString(reader, MaxMarkerNameBytes)
+                Confidence = ReadString(reader, 6)
             };
+            var hasSummary = version >= SummaryReportVersion;
+            if (hasSummary)
+            {
+                report.Summary = ReadString(reader, MaxMarkerNameBytes);
+                report.Cause = ReadString(reader, MaxMarkerNameBytes);
+            }
+            else
+            {
+                var evidence = ReadReportList(reader);
+                var inference = ReadString(reader, MaxMarkerNameBytes);
+                if (evidence.Length == 0 || Array.Exists(evidence, string.IsNullOrWhiteSpace) || string.IsNullOrWhiteSpace(inference))
+                    throw new InvalidDataException("Invalid legacy report evidence or inference.");
+                report.Cause = "- " + string.Join("\n- ", evidence) + "\n\n" + inference;
+            }
+            report.Solution = ReadReportList(reader);
+            report.Verification = ReadString(reader, MaxMarkerNameBytes);
+
             if (version >= SourceReportVersion)
             {
                 report.UsedSource = ReadBoolean(reader);
                 var hasFix = version >= FixReportVersion;
-                var referenceBytes = (hasFix ? 5 : 3) * sizeof(int);
+                var referenceBytes = (hasSummary ? 9 : hasFix ? 5 : 3) * sizeof(int);
                 var references = new CodeReference[ReadCount(reader, AIAnalysisReport.MaxCodeReferences, referenceBytes)];
                 for (var index = 0; index < references.Length; index++)
                     references[index] = new CodeReference(ReadString(reader, MaxMarkerNameBytes), reader.ReadInt32(),
                         ReadString(reader, MaxMarkerNameBytes),
                         hasFix ? ReadString(reader, MaxMarkerNameBytes) : string.Empty,
-                        hasFix ? ReadString(reader, CodeReference.MaxCodeLength * 3) : string.Empty);
+                        hasFix ? ReadString(reader, CodeReference.MaxCodeLength * 3) : string.Empty,
+                        hasSummary ? ReadString(reader, MaxMarkerNameBytes) : string.Empty,
+                        hasSummary ? ReadString(reader, MaxMarkerNameBytes) : string.Empty,
+                        hasSummary ? ReadString(reader, MaxMarkerNameBytes) : string.Empty,
+                        hasSummary ? ReadString(reader, MaxMarkerNameBytes) : string.Empty);
                 report.CodeReferences = Array.AsReadOnly(references);
             }
-            ValidateReport(report);
+            ValidateReport(report, allowEmptySummary: !hasSummary);
             return report;
         }
 
-        private static void ValidateReport(AIAnalysisReport report)
+        private static void ValidateReport(AIAnalysisReport report, bool allowEmptySummary = false)
         {
-            var error = report.ValidationError();
+            var error = report.ValidationError(allowEmptySummary);
             if (error != null)
                 throw new InvalidDataException(error);
             if (report.FrameIndex < 0 || report.GeneratedAtUtc.Kind != DateTimeKind.Utc ||

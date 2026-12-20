@@ -87,7 +87,8 @@
     -unity-font-style: normal;
 }
 
-.insight-report-fix {
+.insight-report-fix,
+.insight-report-trace {
     margin-top: 2px;
 }
 

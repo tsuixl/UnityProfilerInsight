@@ -48,7 +48,8 @@ namespace Tsui.ProfilerInsight.Tests.Storage
             report.CodeReferences = new[]
             {
                 new CodeReference("Assets/Foo.cs", 12, "Update allocates a temporary buffer.",
-                    "Reuse the existing buffer.", "void Update()\n{\n    buffer.Clear();\n    Fill(buffer);\n}")
+                    "Reuse the existing buffer.", "void Update()\n{\n    buffer.Clear();\n    Fill(buffer);\n}",
+                    author: "Lin Example", revision: "a1b2c3d", date: "2026-12-20", traceNote: "Introduced by the buffer change.")
             };
             using (var writer = new InsightStorage(root, warnings.Add))
                 Assert.That(writer.WriteReport(record, report), Is.True);
@@ -57,6 +58,10 @@ namespace Tsui.ProfilerInsight.Tests.Storage
             var restored = reader.ReadReport(record);
             Assert.That(restored, Is.Not.Null);
             Assert.That(restored.ToMarkdown(), Is.EqualTo(report.ToMarkdown()));
+            Assert.That(restored.Summary, Is.EqualTo(report.Summary));
+            Assert.That(restored.Cause, Is.EqualTo(report.Cause));
+            Assert.That(restored.Solution, Is.EqualTo(report.Solution));
+            Assert.That(restored.Verification, Is.EqualTo(report.Verification));
             Assert.That(restored.GeneratedAtUtc, Is.EqualTo(report.GeneratedAtUtc));
             Assert.That(restored.GeneratedAtUtc.Kind, Is.EqualTo(DateTimeKind.Utc));
             Assert.That(restored.UsedSource, Is.True);
@@ -66,7 +71,11 @@ namespace Tsui.ProfilerInsight.Tests.Storage
             Assert.That(reference.Note, Is.EqualTo(report.CodeReferences[0].Note));
             Assert.That(reference.Fix, Is.EqualTo(report.CodeReferences[0].Fix));
             Assert.That(reference.Code, Is.EqualTo(report.CodeReferences[0].Code));
-            Assert.That(File.ReadAllBytes(Path.Combine(sessionDirectory, "7.report.pinsight"))[5], Is.EqualTo(4));
+            Assert.That(reference.Author, Is.EqualTo("Lin Example"));
+            Assert.That(reference.Revision, Is.EqualTo("a1b2c3d"));
+            Assert.That(reference.Date, Is.EqualTo("2026-12-20"));
+            Assert.That(reference.TraceNote, Is.EqualTo("Introduced by the buffer change."));
+            Assert.That(File.ReadAllBytes(Path.Combine(sessionDirectory, "7.report.pinsight"))[5], Is.EqualTo(5));
             reader.DeleteReport(record);
             reader.Flush();
             Assert.That(reader.ReadReport(record), Is.Null);
@@ -76,7 +85,8 @@ namespace Tsui.ProfilerInsight.Tests.Storage
         [TestCase(1)]
         [TestCase(2)]
         [TestCase(3)]
-        public void LegacyReportsReadWithoutFixOrCode(int version)
+        [TestCase(4)]
+        public void LegacyReportsReadAsCauseAndSolutionWithoutSummary(int version)
         {
             using var stream = new MemoryStream();
             using var writer = new BinaryWriter(stream);
@@ -90,19 +100,25 @@ namespace Tsui.ProfilerInsight.Tests.Storage
             WriteText("Spike");
             WriteText("medium");
             WriteText("high");
+            writer.Write(2);
+            WriteText("Spawn Self was 25 ms.");
+            WriteText("Frame time was 80 ms.");
+            WriteText("Repeated spawning was the likely cause.");
             writer.Write(1);
-            WriteText("Evidence");
-            WriteText("Inference");
-            writer.Write(1);
-            WriteText("Suggestion");
-            WriteText("Verification");
-            if (version == 3)
+            WriteText("Pool instances.");
+            WriteText("Capture the same spawn wave.");
+            if (version >= 3)
             {
                 writer.Write(true);
                 writer.Write(1);
                 WriteText("Assets/Foo.cs");
                 writer.Write(12);
                 WriteText("Update allocates a temporary buffer.");
+                if (version == 4)
+                {
+                    WriteText("Reuse the existing buffer.");
+                    WriteText("buffer.Clear();");
+                }
             }
             writer.Flush();
             stream.Position = 0;
@@ -111,15 +127,23 @@ namespace Tsui.ProfilerInsight.Tests.Storage
             var report = InsightBinaryFormat.ReadReport(reader);
             Assert.That(report.Title, Is.EqualTo("Spike"));
             Assert.That(report.FrameIndex, Is.EqualTo(42));
-            Assert.That(report.UsedSource, Is.EqualTo(version == 3));
-            if (version == 3)
+            Assert.That(report.Summary, Is.Empty);
+            Assert.That(report.Cause, Is.EqualTo("- Spawn Self was 25 ms.\n- Frame time was 80 ms.\n\nRepeated spawning was the likely cause."));
+            Assert.That(report.Solution, Is.EqualTo(new[] { "Pool instances." }));
+            Assert.That(report.Verification, Is.EqualTo("Capture the same spawn wave."));
+            Assert.That(report.UsedSource, Is.EqualTo(version >= 3));
+            if (version >= 3)
             {
                 var reference = report.CodeReferences.Single();
                 Assert.That(reference.File, Is.EqualTo("Assets/Foo.cs"));
                 Assert.That(reference.Line, Is.EqualTo(12));
                 Assert.That(reference.Note, Is.EqualTo("Update allocates a temporary buffer."));
-                Assert.That(reference.Fix, Is.Empty);
-                Assert.That(reference.Code, Is.Empty);
+                Assert.That(reference.Fix, Is.EqualTo(version == 4 ? "Reuse the existing buffer." : string.Empty));
+                Assert.That(reference.Code, Is.EqualTo(version == 4 ? "buffer.Clear();" : string.Empty));
+                Assert.That(reference.Author, Is.Empty);
+                Assert.That(reference.Revision, Is.Empty);
+                Assert.That(reference.Date, Is.Empty);
+                Assert.That(reference.TraceNote, Is.Empty);
             }
             else
             {
@@ -142,7 +166,7 @@ namespace Tsui.ProfilerInsight.Tests.Storage
             var record = CreateSession().Records.Single();
             var name = record.Id.ToString(CultureInfo.InvariantCulture) + ".report.pinsight";
             Directory.CreateDirectory(sessionDirectory);
-            var bytes = unsupportedVersion ? new byte[] { 0x50, 0x49, 0x4E, 0x53, 3, 5 } : new byte[] { 0 };
+            var bytes = unsupportedVersion ? new byte[] { 0x50, 0x49, 0x4E, 0x53, 3, 6 } : new byte[] { 0 };
             File.WriteAllBytes(Path.Combine(sessionDirectory, name), bytes);
             using var storage = new InsightStorage(root, warnings.Add);
 
@@ -165,8 +189,8 @@ namespace Tsui.ProfilerInsight.Tests.Storage
                 writer.WriteSession(session);
             }
 
-            Assert.That(File.ReadAllBytes(Path.Combine(sessionDirectory, "7.pinsight"))[5], Is.EqualTo(4));
-            Assert.That(File.ReadAllBytes(Path.Combine(sessionDirectory, "session.pinsight"))[5], Is.EqualTo(4));
+            Assert.That(File.ReadAllBytes(Path.Combine(sessionDirectory, "7.pinsight"))[5], Is.EqualTo(5));
+            Assert.That(File.ReadAllBytes(Path.Combine(sessionDirectory, "session.pinsight"))[5], Is.EqualTo(5));
             using var reader = new InsightStorage(root, warnings.Add);
             var restoredSession = reader.ReadSession(SessionId);
             Assert.That(restoredSession, Is.Not.Null);
