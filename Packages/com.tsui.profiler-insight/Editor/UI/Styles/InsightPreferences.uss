@@ -100,6 +100,21 @@
     opacity: 0.75;
 }
 
+.insight-settings__path-placeholder {
+    position: absolute;
+    left: 2px;
+    right: 2px;
+    top: 0;
+    bottom: 0;
+    margin: 0;
+    padding: 0;
+    opacity: 0.55;
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    -unity-text-align: middle-left;
+}
+
 .insight-settings__status-icon {
     width: 16px;
     height: 16px;

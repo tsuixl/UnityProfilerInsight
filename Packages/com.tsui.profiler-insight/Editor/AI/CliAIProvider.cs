@@ -8,7 +8,7 @@ using System.Threading;
 
 namespace Tsui.ProfilerInsight.AI
 {
-    internal abstract class CliAIProvider : IAIProvider, IAIModelCatalogSource
+    internal abstract class CliAIProvider : IAIProvider, IAIModelCatalogSource, ICliExecutableSource
     {
         private readonly CliExecutableLocator locator;
         private readonly ICliProcessRunner runner;
@@ -32,6 +32,8 @@ namespace Tsui.ProfilerInsight.AI
         public abstract string DisplayName { get; }
         public abstract IReadOnlyList<string> Efforts { get; }
         public abstract AIModelCatalog FetchModels(TimeSpan timeout, CancellationToken cancellation);
+
+        public CliExecutableLocation LocateExecutable() => locator.Locate(binary, configuredPath);
 
         public AIProviderStatus GetStatus(CancellationToken cancellation)
         {

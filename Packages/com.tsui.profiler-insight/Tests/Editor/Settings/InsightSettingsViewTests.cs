@@ -44,6 +44,8 @@ namespace Tsui.ProfilerInsight.Tests.Settings
             Assert.That(sections.Select(section => section.text), Is.EqualTo(new[] { "Detection", "Storage", "AI" }));
             Assert.That(cards.Select(card => card.text),
                 Is.EqualTo(new[] { "Claude Code CLI", "Codex CLI", "DeepSeek API", "OpenAI Compatible API" }));
+            Assert.That(cards.Select(card => card.contentContainer.Q<Foldout>().name),
+                Is.EqualTo(ChannelNames.Select(name => name + "-advanced")));
             var keys = sections.Concat(cards).Select(section => section.viewDataKey).ToArray();
             Assert.That(keys, Is.All.Not.Empty);
             Assert.That(keys, Is.Unique);
@@ -63,7 +65,8 @@ namespace Tsui.ProfilerInsight.Tests.Settings
             using var view = Create(new InsightSettingsValues(), () => { }, () => { });
             var fields = view.Element.Query(className: "insight-settings__field").ToList();
             Assert.That(fields.Select(field => field.name), Is.EquivalentTo(FieldNames));
-            foreach (var name in FieldNames)
+            var pathLabels = new[] { "claude-path-placeholder", "codex-path-placeholder", "claude-path-hint", "codex-path-hint" };
+            foreach (var name in FieldNames.Concat(pathLabels))
                 Assert.That(view.Element.Query(name).ToList(), Has.Count.EqualTo(1), name);
         }
 
@@ -221,6 +224,152 @@ namespace Tsui.ProfilerInsight.Tests.Settings
                 {
                     EditorPrefs.DeleteKey(LegacyWindowName + suffix);
                 }
+            }
+        }
+
+        [Test]
+        public void PlacesExecutablePathsInAdvancedAndExpandsOnlyConfiguredPaths()
+        {
+            using var defaults = Create(new InsightSettingsValues(), () => { }, () => { });
+            using var configured = Create(new InsightSettingsValues
+            {
+                claudeExecutablePath = "configured-claude",
+                codexExecutablePath = "configured-codex"
+            }, () => { }, () => { });
+
+            foreach (var channel in new[] { "claude", "codex" })
+            {
+                Assert.That(Advanced(defaults, channel).value, Is.False);
+                var advanced = Advanced(configured, channel);
+                Assert.That(advanced.value, Is.True);
+                Assert.That(advanced.contentContainer.Q<TextField>(channel + "-path"), Is.Not.Null);
+            }
+        }
+
+        [UnityTest]
+        public IEnumerator ShowsDetectedPathsOrNotFoundInEmptyFields()
+        {
+            const string path = "test-bin/claude";
+            var claude = new FakeProvider(AIChannel.ClaudeCli) { Location = new CliExecutableLocation(path, false) };
+            var codex = new FakeProvider(AIChannel.CodexCli);
+            using var view = Create(new InsightSettingsValues(), () => { }, () => { }, null, claude, codex);
+
+            AssertPathFeedback(view, "claude", null, null);
+            AssertPathFeedback(view, "codex", null, null);
+
+            yield return WaitForRefresh(view);
+
+            AssertPathFeedback(view, "claude", path, null);
+            AssertPathFeedback(view, "codex", "Not found", null);
+        }
+
+        [UnityTest]
+        public IEnumerator WarnsWhenTheConfiguredPathIsUnavailable()
+        {
+            const string fallback = "test-bin/claude";
+            var settings = new InsightSettingsValues { claudeExecutablePath = "configured-claude" };
+            var claude = new FakeProvider(AIChannel.ClaudeCli) { Location = new CliExecutableLocation(fallback, false) };
+            using var view = Create(settings, () => { }, () => { }, null, claude);
+
+            yield return WaitForRefresh(view);
+            AssertPathFeedback(view, "claude", null, $"The configured path was not found. Using {fallback}.");
+
+            claude.Location = default;
+            yield return WaitForRefresh(view);
+            AssertPathFeedback(view, "claude", null, "The configured path was not found.");
+
+            claude.Location = new CliExecutableLocation(settings.claudeExecutablePath, true);
+            yield return WaitForRefresh(view);
+            AssertPathFeedback(view, "claude", null, null);
+        }
+
+        [UnityTest]
+        public IEnumerator RefreshesStatusAndModelsWhenExecutableLocationIsUnavailable()
+        {
+            var claude = new FakeProvider(AIChannel.ClaudeCli, new AIModelInfo("claude-model"))
+            {
+                LocationError = new InvalidOperationException("Location failed.")
+            };
+            var codex = new FakeCatalogProvider(AIChannel.CodexCli, new AIModelInfo("codex-model"));
+            using var view = Create(new InsightSettingsValues { claudeExecutablePath = "configured-claude" },
+                () => { }, () => { }, null, claude, codex);
+
+            yield return WaitForRefresh(view);
+
+            AssertPathFeedback(view, "claude", null, null);
+            AssertPathFeedback(view, "codex", null, null);
+            AssertChannelStatus(view, "claude", "Available");
+            AssertChannelStatus(view, "codex", "Available");
+            Assert.That(ChoiceLabels(Model(view, "claude")), Does.Contain("claude-model"));
+            Assert.That(ChoiceLabels(Model(view, "codex")), Does.Contain("codex-model"));
+        }
+
+        [UnityTest]
+        public IEnumerator ChangingExecutablePathSavesAndLocatesAgain()
+        {
+            const string fallback = "test-bin/claude";
+            var claude = new FakeProvider(AIChannel.ClaudeCli) { Location = new CliExecutableLocation(fallback, false) };
+            var settings = new InsightSettingsValues();
+            var saves = 0;
+            using var view = Create(settings, () => saves++, () => { }, null, claude);
+            var window = ScriptableObject.CreateInstance<InsightTestWindow>();
+            try
+            {
+                window.ShowUtility();
+                window.rootVisualElement.Add(view.Element);
+                Advanced(view, "claude").value = true;
+                yield return WaitForRefresh(view);
+                var count = claude.LocateCount;
+                Assert.That(count, Is.EqualTo(1));
+                AssertPathFeedback(view, "claude", fallback, null);
+
+                var field = view.Element.Q<TextField>("claude-path");
+                field.value = "missing-claude";
+                var hint = view.Element.Q<Label>("claude-path-hint");
+                var stopwatch = Stopwatch.StartNew();
+                while (hint.style.display.value == DisplayStyle.None && stopwatch.Elapsed < TimeSpan.FromSeconds(5))
+                    yield return null;
+
+                Assert.That(settings.claudeExecutablePath, Is.EqualTo(field.value));
+                Assert.That(saves, Is.EqualTo(1));
+                Assert.That(claude.LocateCount, Is.EqualTo(count + 1));
+                AssertPathFeedback(view, "claude", null, $"The configured path was not found. Using {fallback}.");
+            }
+            finally
+            {
+                InsightTestWindow.CloseAndForget(window);
+            }
+        }
+
+        [UnityTest]
+        public IEnumerator PlaceholderTextInAttachedViewIsNotSavedAsExecutablePath()
+        {
+            const string path = "test-bin/claude";
+            var claude = new FakeProvider(AIChannel.ClaudeCli) { Location = new CliExecutableLocation(path, false) };
+            var codex = new FakeProvider(AIChannel.CodexCli);
+            var settings = new InsightSettingsValues();
+            var saves = 0;
+            using var view = Create(settings, () => saves++, () => { }, null, claude, codex);
+            var window = ScriptableObject.CreateInstance<InsightTestWindow>();
+            try
+            {
+                window.ShowUtility();
+                window.rootVisualElement.Add(view.Element);
+                yield return WaitForRefresh(view);
+
+                // 占位文字赋值不得冒泡成字段的值变化：不写入设置、不保存、不连锁刷新。
+                AssertPathFeedback(view, "claude", path, null);
+                Assert.That(settings.claudeExecutablePath, Is.Null.Or.Empty);
+                Assert.That(saves, Is.EqualTo(0));
+                Assert.That(claude.LocateCount, Is.EqualTo(1));
+
+                AssertPathFeedback(view, "codex", "Not found", null);
+                Assert.That(settings.codexExecutablePath, Is.Null.Or.Empty);
+                Assert.That(codex.LocateCount, Is.EqualTo(1));
+            }
+            finally
+            {
+                InsightTestWindow.CloseAndForget(window);
             }
         }
 
@@ -472,6 +621,19 @@ namespace Tsui.ProfilerInsight.Tests.Settings
         private static string ModelStatus(InsightSettingsView view, string name) =>
             view.Element.Q<Foldout>(name).Q<Label>("model-status").text;
 
+        private static void AssertPathFeedback(InsightSettingsView view, string name, string placeholderText, string hintText)
+        {
+            var field = view.Element.Q<TextField>(name + "-path");
+            var placeholder = field.Q(className: "unity-base-field__input").Q<Label>(name + "-path-placeholder");
+            var hint = view.Element.Q<Label>(name + "-path-hint");
+            Assert.That(placeholder.pickingMode, Is.EqualTo(PickingMode.Ignore));
+            Assert.That(placeholder.style.display.value, Is.EqualTo(placeholderText == null ? DisplayStyle.None : DisplayStyle.Flex));
+            Assert.That(placeholder.text, Is.EqualTo(placeholderText ?? string.Empty));
+            Assert.That(field.tooltip ?? string.Empty, Is.EqualTo(placeholderText ?? string.Empty));
+            Assert.That(hint.style.display.value, Is.EqualTo(hintText == null ? DisplayStyle.None : DisplayStyle.Flex));
+            Assert.That(hint.text, Is.EqualTo(hintText ?? string.Empty));
+        }
+
         private static void AssertChannelStatus(InsightSettingsView view, string name, string status, string message = null)
         {
             var card = view.Element.Q<Foldout>(name);
@@ -508,18 +670,37 @@ namespace Tsui.ProfilerInsight.Tests.Settings
         private static ApiKeys CreateKeys() => new ApiKeys(new MemoryApiKeyStore(), _ => null);
 
         private static InsightSettingsView Create(InsightSettingsValues settings, Action save, Action applyDetection,
-            ApiKeys keys = null, params FakeProvider[] providers)
+            ApiKeys keys = null, params FakeCatalogProvider[] providers)
         {
             return new InsightSettingsView(settings, keys ?? CreateKeys(), save, applyDetection, channel =>
                 providers.FirstOrDefault(provider => provider.Channel == channel) ??
                 new FakeProvider(channel) { Availability = AIAvailability.NotConfigured });
         }
 
-        private sealed class FakeProvider : IAIProvider, IAIModelCatalogSource
+        private sealed class FakeProvider : FakeCatalogProvider, ICliExecutableSource
+        {
+            public FakeProvider(AIChannel channel, params AIModelInfo[] models) : base(channel, models)
+            {
+            }
+
+            public CliExecutableLocation Location { get; set; }
+            public Exception LocationError { get; set; }
+            public int LocateCount { get; private set; }
+
+            public CliExecutableLocation LocateExecutable()
+            {
+                LocateCount++;
+                if (LocationError != null)
+                    throw LocationError;
+                return Location;
+            }
+        }
+
+        private class FakeCatalogProvider : IAIProvider, IAIModelCatalogSource
         {
             private readonly AIModelCatalog catalog;
 
-            public FakeProvider(AIChannel channel, params AIModelInfo[] models)
+            public FakeCatalogProvider(AIChannel channel, params AIModelInfo[] models)
             {
                 Channel = channel;
                 catalog = new AIModelCatalog(models);

@@ -156,8 +156,28 @@ namespace Tsui.ProfilerInsight.UI.Views
         {
             var section = AddSection(parent, title, name);
             var controls = AddChannel(section, channel, name);
-            AddText(section, "Executable Path", name + "-path", path, setPath, () => _ = RefreshChannel(controls));
             BuildModelFields(section, controls, getModel, setModel, getEffort, setEffort, "Default");
+
+            var advanced = AddSection(section, "Advanced", name + "-advanced", !string.IsNullOrWhiteSpace(path));
+            AddHint(advanced).text = "Leave empty to find the CLI automatically. Set a path to use a specific installation.";
+            var field = AddText(advanced, "Executable Path", name + "-path", path, setPath, () => _ = RefreshChannel(controls));
+            controls.ExecutablePath = field;
+            controls.PathPlaceholder = new Label { name = name + "-path-placeholder", pickingMode = PickingMode.Ignore };
+            controls.PathPlaceholder.AddToClassList("insight-settings__path-placeholder");
+            field.Q(className: "unity-base-field__input").Add(controls.PathPlaceholder);
+            controls.PathHint = AddHint(advanced, name + "-path-hint");
+            SetExecutableLocation(controls, null);
+
+            field.RegisterCallback<FocusInEvent>(_ =>
+            {
+                controls.PathHasFocus = true;
+                UpdatePathPlaceholder(controls);
+            }, TrickleDown.TrickleDown);
+            field.RegisterCallback<FocusOutEvent>(evt =>
+            {
+                controls.PathHasFocus = evt.relatedTarget is VisualElement next && (next == field || field.Contains(next));
+                UpdatePathPlaceholder(controls);
+            }, TrickleDown.TrickleDown);
         }
 
         private void BuildHttp(VisualElement parent, AIChannel channel, string name, string title)
@@ -369,6 +389,8 @@ namespace Tsui.ProfilerInsight.UI.Views
             var query = new CancellationTokenSource();
             controls.ModelQuery = query;
             controls.Catalog = null;
+            if (controls.IsCli)
+                SetExecutableLocation(controls, null);
             SetModelStatus(controls, string.Empty);
             RebuildModelChoices(controls);
             try
@@ -379,7 +401,8 @@ namespace Tsui.ProfilerInsight.UI.Views
                 RebuildEffortChoices(controls);
 
                 var status = RefreshStatus(controls, provider);
-                await Task.WhenAll(status, LoadModels(controls, source, status, query.Token));
+                await Task.WhenAll(status, LoadModels(controls, source, status, query.Token),
+                    LoadExecutableLocation(controls, provider, query.Token));
             }
             catch (Exception error)
             {
@@ -395,6 +418,51 @@ namespace Tsui.ProfilerInsight.UI.Views
                     controls.ModelQuery = null;
                 query.Dispose();
             }
+        }
+
+        private async Task LoadExecutableLocation(ChannelControls controls, IAIProvider provider, CancellationToken cancellation)
+        {
+            if (!controls.IsCli || !(provider is ICliExecutableSource source))
+                return;
+
+            CliExecutableLocation location;
+            try
+            {
+                location = await Task.Run(source.LocateExecutable, cancellation);
+            }
+            catch (Exception)
+            {
+                // 定位提示不可用时，保留独立刷新的通道状态与模型目录。
+                return;
+            }
+
+            if (!disposed && !cancellation.IsCancellationRequested)
+                SetExecutableLocation(controls, location);
+        }
+
+        private static void SetExecutableLocation(ChannelControls controls, CliExecutableLocation? location)
+        {
+            var configured = !string.IsNullOrWhiteSpace(controls.ExecutablePath.value);
+            var path = location?.Path;
+            var found = !string.IsNullOrEmpty(path);
+            // 占位文字位于输入框内部，赋值必须不派发 ChangeEvent，否则会冒泡到所属字段被当成用户输入。
+            ((INotifyValueChanged<string>)controls.PathPlaceholder).SetValueWithoutNotify(
+                !configured && location.HasValue ? (found ? path : "Not found") : string.Empty);
+            controls.ExecutablePath.tooltip = controls.PathPlaceholder.text;
+            UpdatePathPlaceholder(controls);
+
+            var hint = controls.PathHint;
+            hint.text = configured && location.HasValue && !location.Value.IsConfigured
+                ? (found ? $"The configured path was not found. Using {path}." : "The configured path was not found.")
+                : string.Empty;
+            hint.style.display = hint.text.Length == 0 ? DisplayStyle.None : DisplayStyle.Flex;
+        }
+
+        private static void UpdatePathPlaceholder(ChannelControls controls)
+        {
+            controls.PathPlaceholder.style.display = !controls.PathHasFocus &&
+                string.IsNullOrEmpty(controls.ExecutablePath.value) && !string.IsNullOrEmpty(controls.PathPlaceholder.text)
+                ? DisplayStyle.Flex : DisplayStyle.None;
         }
 
         private async Task<AIAvailability?> RefreshStatus(ChannelControls controls, IAIProvider provider = null)
@@ -592,11 +660,18 @@ namespace Tsui.ProfilerInsight.UI.Views
             AddField(parent, label, field);
         }
 
-        private void AddText(VisualElement parent, string label, string name, string value, Action<string> set, Action after = null)
+        private TextField AddText(VisualElement parent, string label, string name, string value, Action<string> set, Action after = null)
         {
             var field = new TextField { name = name, isDelayed = true, value = value ?? string.Empty };
-            field.RegisterValueChangedCallback(change => Change(() => set(change.newValue), after));
+            field.RegisterValueChangedCallback(change =>
+            {
+                // 只处理字段自身的变化，忽略输入框内子元素冒泡上来的 ChangeEvent。
+                if (change.target != field)
+                    return;
+                Change(() => set(change.newValue), after);
+            });
             AddField(parent, label, field);
+            return field;
         }
 
         private void AddNumber<T>(VisualElement parent, string label, TextValueField<T> field, T value,
@@ -649,6 +724,10 @@ namespace Tsui.ProfilerInsight.UI.Views
             public Label Status;
             public Label StatusHint;
             public CancellationTokenSource StatusQuery;
+            public TextField ExecutablePath;
+            public Label PathPlaceholder;
+            public Label PathHint;
+            public bool PathHasFocus;
             public Label ModelStatus;
             public CancellationTokenSource ModelQuery;
             public AIModelCatalog Catalog;

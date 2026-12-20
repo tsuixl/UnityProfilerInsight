@@ -6,6 +6,18 @@ using System.Runtime.InteropServices;
 
 namespace Tsui.ProfilerInsight.AI
 {
+    internal readonly struct CliExecutableLocation
+    {
+        public CliExecutableLocation(string path, bool isConfigured)
+        {
+            Path = path;
+            IsConfigured = isConfigured;
+        }
+
+        public string Path { get; }
+        public bool IsConfigured { get; }
+    }
+
     internal sealed class CliExecutableLocator
     {
         private readonly bool windows;
@@ -31,7 +43,9 @@ namespace Tsui.ProfilerInsight.AI
                 .Split(new[] { ';' }, StringSplitOptions.RemoveEmptyEntries);
         }
 
-        public string Find(string name, string configuredPath)
+        public string Find(string name, string configuredPath) => Locate(name, configuredPath).Path;
+
+        public CliExecutableLocation Locate(string name, string configuredPath)
         {
             if (!string.IsNullOrWhiteSpace(configuredPath))
             {
@@ -42,7 +56,7 @@ namespace Tsui.ProfilerInsight.AI
                 {
                     var candidate = FindCandidate(configured);
                     if (candidate != null)
-                        return candidate;
+                        return new CliExecutableLocation(candidate, isConfigured: true);
                 }
             }
 
@@ -54,10 +68,10 @@ namespace Tsui.ProfilerInsight.AI
                     continue;
                 var candidate = FindCandidate(Path.Combine(directory, name));
                 if (candidate != null)
-                    return candidate;
+                    return new CliExecutableLocation(candidate, isConfigured: false);
             }
 
-            return null;
+            return default;
         }
 
         public static bool IsBatchScript(string path)

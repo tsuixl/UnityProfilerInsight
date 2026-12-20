@@ -56,6 +56,51 @@ namespace Tsui.ProfilerInsight.Tests.AI
         }
 
         [Test]
+        public void ReportsWhetherTheExecutableCameFromTheConfiguredPath()
+        {
+            var windows = Environment.OSVersion.Platform == PlatformID.Win32NT;
+            var extension = windows ? ".EXE" : string.Empty;
+            var configured = MakeFile("override" + extension);
+            var fallback = MakeFile(Path.Combine("bin", "claude" + extension));
+            var locator = new CliExecutableLocator(windows, Path.GetDirectoryName(fallback), null, Array.Empty<string>());
+
+            var result = locator.Locate("claude", configured);
+            Assert.That(result.Path, Is.EqualTo(configured));
+            Assert.That(result.IsConfigured, Is.True);
+
+            result = locator.Locate("claude", Path.Combine(directory, "missing"));
+            Assert.That(result.Path, Is.EqualTo(fallback));
+            Assert.That(result.IsConfigured, Is.False);
+
+            result = locator.Locate("claude", null);
+            Assert.That(result.Path, Is.EqualTo(fallback));
+            Assert.That(result.IsConfigured, Is.False);
+
+            File.Delete(fallback);
+            result = locator.Locate("claude", Path.Combine(directory, "missing"));
+            Assert.That(result.Path, Is.Null);
+            Assert.That(result.IsConfigured, Is.False);
+        }
+
+        [TestCase(AIChannel.ClaudeCli)]
+        [TestCase(AIChannel.CodexCli)]
+        public void ProviderLocatesTheExecutableUsingTheConfiguredPath(AIChannel channel)
+        {
+            var windows = Environment.OSVersion.Platform == PlatformID.Win32NT;
+            var configured = MakeFile(windows ? "override.EXE" : "override");
+            var locator = new CliExecutableLocator(windows, string.Empty, null, Array.Empty<string>());
+            var runner = new FakeCliRunner(_ => throw new AssertionException("Locating the executable must not launch a CLI."));
+            ICliExecutableSource provider = channel == AIChannel.ClaudeCli
+                ? (ICliExecutableSource)new ClaudeCliProvider(locator, runner, configured)
+                : new CodexCliProvider(locator, runner, configured);
+
+            var result = provider.LocateExecutable();
+
+            Assert.That(result.Path, Is.EqualTo(configured));
+            Assert.That(result.IsConfigured, Is.True);
+        }
+
+        [Test]
         public void WindowsLocatorHonorsPathExtensionOrder()
         {
             var batch = MakeFile("npm/codex.CMD");

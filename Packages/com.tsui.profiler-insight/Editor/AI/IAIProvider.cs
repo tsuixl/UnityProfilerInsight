@@ -40,6 +40,12 @@ namespace Tsui.ProfilerInsight.AI
         string Request(string prompt, string model, string effort, TimeSpan timeout, CancellationToken cancellation);
     }
 
+    internal interface ICliExecutableSource
+    {
+        // 查询实际使用的可执行文件，涉及磁盘访问，应在后台线程调用。
+        CliExecutableLocation LocateExecutable();
+    }
+
     internal sealed class AIProviderException : Exception
     {
         public AIProviderException(string message) : base(message)
