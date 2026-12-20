@@ -131,6 +131,9 @@ namespace Tsui.ProfilerInsight.AI
                 foreach (var line in lines)
                 {
                     cancellation.ThrowIfCancellationRequested();
+                    if (line.IndexOf("class", StringComparison.Ordinal) < 0 &&
+                        line.IndexOf("struct", StringComparison.Ordinal) < 0)
+                        continue;
                     for (var index = unresolved.Count - 1; index >= 0; index--)
                     {
                         var hotspot = unresolved[index];
@@ -212,7 +215,7 @@ namespace Tsui.ProfilerInsight.AI
                 Marker = marker;
                 Type = type;
                 Method = method;
-                TypeDeclaration = new Regex(@"\b(?:class|struct)\s+" + Regex.Escape(type) + @"\b", RegexOptions.IgnoreCase);
+                TypeDeclaration = new Regex(@"\b(?:class|struct)\s+" + Regex.Escape(type) + @"\b");
             }
 
             public string Marker { get; }

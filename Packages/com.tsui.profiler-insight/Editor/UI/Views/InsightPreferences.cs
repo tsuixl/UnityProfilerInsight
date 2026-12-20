@@ -133,6 +133,18 @@ namespace Tsui.ProfilerInsight.UI.Views
             AddChoice(section, "Report Language", "report-language", new[] { "English", "Simplified Chinese" },
                 (int)settings.reportLanguage, index => settings.reportLanguage = (AIReportLanguage)index);
 
+            var sourceAccess = new Toggle { name = "source-access", value = settings.aiSourceAccess };
+            sourceAccess.RegisterValueChangedCallback(change =>
+            {
+                if (change.target != sourceAccess)
+                    return;
+                Change(() => settings.aiSourceAccess = change.newValue);
+            });
+            AddField(section, "Read Project Source", sourceAccess);
+            ((INotifyValueChanged<string>)AddHint(section)).SetValueWithoutNotify(
+                "Lets the AI read scripts and shaders under Assets/ and Packages/ so it can point to specific code. " +
+                "Source text is sent to the selected AI provider. Turn this off to send only profiling statistics and marker names.");
+
             var heading = new VisualElement();
             heading.AddToClassList("insight-settings__channels-heading");
             var title = new Label("Channels");

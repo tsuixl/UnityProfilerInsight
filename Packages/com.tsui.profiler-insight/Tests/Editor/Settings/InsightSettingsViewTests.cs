@@ -26,7 +26,7 @@ namespace Tsui.ProfilerInsight.Tests.Settings
         {
             "enable-monitoring", "detection-mode", "fixed-threshold", "dynamic-multiplier", "target-frame-rate",
             "baseline-window", "minimum-baseline-frames", "maximum-segment-frames", "data-directory", "max-records",
-            "max-sessions", "default-channel", "request-timeout", "report-language",
+            "max-sessions", "default-channel", "request-timeout", "report-language", "source-access",
             "claude-path", "claude-model", "claude-custom-model", "claude-effort",
             "codex-path", "codex-model", "codex-custom-model", "codex-effort",
             "deepseek-api-key", "deepseek-model", "deepseek-custom-model", "deepseek-effort", "deepseek-key-env",
@@ -224,6 +224,33 @@ namespace Tsui.ProfilerInsight.Tests.Settings
                 {
                     EditorPrefs.DeleteKey(LegacyWindowName + suffix);
                 }
+            }
+        }
+
+        [Test]
+        public void SourceAccessDefaultsToEnabledAndSavesChanges()
+        {
+            var settings = new InsightSettingsValues();
+            var saves = 0;
+            using var view = Create(settings, () => saves++, () => { });
+            var window = ScriptableObject.CreateInstance<InsightTestWindow>();
+            try
+            {
+                window.ShowUtility();
+                window.rootVisualElement.Add(view.Element);
+                var sourceAccess = view.Element.Q<Toggle>("source-access");
+                Assert.That(sourceAccess.panel, Is.Not.Null);
+                Assert.That(sourceAccess.value, Is.True);
+                Assert.That(settings.aiSourceAccess, Is.True);
+
+                sourceAccess.value = false;
+
+                Assert.That(settings.aiSourceAccess, Is.False);
+                Assert.That(saves, Is.EqualTo(1));
+            }
+            finally
+            {
+                InsightTestWindow.CloseAndForget(window);
             }
         }
 

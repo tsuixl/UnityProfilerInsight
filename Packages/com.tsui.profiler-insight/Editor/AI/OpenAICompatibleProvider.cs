@@ -25,6 +25,11 @@ namespace Tsui.ProfilerInsight.AI
         public const string DeepSeekBaseUrl = "https://api.deepseek.com";
         public const string DefaultDeepSeekModel = "deepseek-flash";
 
+        private const int MaxToolRequests = 12;
+        private const string ReportInstructions = "Respond only with a JSON object matching the requested schema.";
+        private const string SourceInstructions = "Use the provided tools to inspect project source when it helps. " +
+            "When you are done, respond only with a JSON object matching the requested schema.";
+
         private static readonly IReadOnlyList<string> DeepSeekEfforts = Array.AsReadOnly(new[] { "none", "low", "high", "max" });
         private static readonly IReadOnlyList<string> OpenAICompatibleEfforts = Array.AsReadOnly(new[] { "low", "medium", "high" });
         private readonly IHttpTransport transport;
@@ -60,21 +65,129 @@ namespace Tsui.ProfilerInsight.AI
             RequireConfiguration(model, true, cancellation);
             var effort = CliAIProvider.ValidateEffort(request.Effort);
             var elapsed = Stopwatch.StartNew();
+            return request.Source == null
+                ? RequestCompletion(request, model, effort, elapsed, cancellation)
+                : RequestWithSource(request, model, effort, elapsed, cancellation);
+        }
+
+        private string RequestCompletion(AIAnalysisRequest request, string model, string effort, Stopwatch elapsed,
+            CancellationToken cancellation, bool useResponseFormat = true)
+        {
             var messages = new[]
             {
-                new Message { role = "system", content = "Respond only with a JSON object matching the requested schema." },
+                new Message { role = "system", content = ReportInstructions },
                 new Message { role = "user", content = request.Prompt }
             };
-            var body = SerializeCompletion(new JsonCompletionRequest { model = model, messages = messages }, effort);
+            CompletionRequest completion = useResponseFormat ? new JsonCompletionRequest() : new CompletionRequest();
+            completion.model = model;
+            completion.messages = messages;
+            var body = SerializeCompletion(completion, effort);
             var result = Send("/chat/completions", "POST", body, request.Timeout - elapsed.Elapsed, cancellation);
-            if (ReadBadRequest(result)?.IndexOf("response_format", StringComparison.OrdinalIgnoreCase) >= 0)
+            var error = ReadBadRequest(result);
+            if (useResponseFormat && error?.IndexOf("response_format", StringComparison.OrdinalIgnoreCase) >= 0)
             {
                 body = SerializeCompletion(new CompletionRequest { model = model, messages = messages }, effort);
                 result = Send("/chat/completions", "POST", body, request.Timeout - elapsed.Elapsed, cancellation);
                 ReadBadRequest(result);
             }
             EnsureSuccess(result);
-            return ReadCompletion(result.Body);
+            return ReadCompletion(result.Body, acceptTools: false, out _, out _);
+        }
+
+        private string RequestWithSource(AIAnalysisRequest request, string model, string effort, Stopwatch elapsed,
+            CancellationToken cancellation)
+        {
+            var messages = new List<string>
+            {
+                "{\"role\":\"system\",\"content\":" + JsonFields.WriteString(SourceInstructions) + "}",
+                "{\"role\":\"user\",\"content\":" + JsonFields.WriteString(request.Prompt ?? string.Empty) + "}"
+            };
+            var useResponseFormat = true;
+            var budgetExhausted = false;
+            for (var attempt = 1; attempt <= MaxToolRequests; attempt++)
+            {
+                ThrowIfCanceled(cancellation);
+                var reportOnly = budgetExhausted || attempt == MaxToolRequests;
+                var body = "{\"model\":" + JsonFields.WriteString(model) + ",\"messages\":[" +
+                    string.Join(",", messages) + "],\"stream\":false,\"tools\":" + SourceTools.OpenAIToolsJson;
+                if (useResponseFormat)
+                    body += ",\"response_format\":{\"type\":\"json_object\"}";
+                if (reportOnly)
+                    body += ",\"tool_choice\":\"none\"";
+                body = AddReasoningEffort(body + "}", effort);
+
+                var result = Send("/chat/completions", "POST", body, request.Timeout - elapsed.Elapsed, cancellation);
+                var error = ReadBadRequest(result);
+                if (error?.IndexOf("response_format", StringComparison.OrdinalIgnoreCase) >= 0)
+                {
+                    if (useResponseFormat && attempt < MaxToolRequests)
+                    {
+                        useResponseFormat = false;
+                        continue;
+                    }
+                }
+                else if (messages.Count == 2 && error?.IndexOf("tool", StringComparison.OrdinalIgnoreCase) >= 0)
+                {
+                    return RequestCompletion(request, model, effort, elapsed, cancellation, useResponseFormat);
+                }
+
+                EnsureSuccess(result);
+                var report = ReadCompletion(result.Body, acceptTools: true, out var assistant, out var calls);
+                if (report != null)
+                    return report;
+                if (reportOnly)
+                    break;
+
+                // 原样回传消息，保留 DeepSeek 要求的 reasoning_content 及工具调用。
+                messages.Add(assistant);
+                budgetExhausted = AppendToolResults(request.Source, calls, messages, cancellation);
+            }
+
+            throw new AIProviderException($"{DisplayName} did not produce a report after reading source.");
+        }
+
+        private bool AppendToolResults(ProjectSourceAccess source, List<string> calls, List<string> messages,
+            CancellationToken cancellation)
+        {
+            var budgetExhausted = false;
+            foreach (var call in calls)
+            {
+                ThrowIfCanceled(cancellation);
+                string id;
+                string name;
+                string arguments;
+                try
+                {
+                    var fields = JsonFields.ReadObject(call);
+                    id = JsonFields.ReadString(fields["id"]);
+                    var function = JsonFields.ReadObject(fields["function"]);
+                    name = JsonFields.ReadString(function["name"]);
+                    arguments = JsonFields.ReadString(function["arguments"]);
+                    if (string.IsNullOrWhiteSpace(id) || string.IsNullOrWhiteSpace(name))
+                        throw new FormatException();
+                }
+                catch (Exception error) when (IsJsonError(error))
+                {
+                    throw UnexpectedCompletion();
+                }
+
+                string content;
+                try
+                {
+                    content = SourceTools.Execute(source, name, arguments, cancellation);
+                }
+                catch (OperationCanceledException)
+                {
+                    throw new OperationCanceledException($"{DisplayName} request was cancelled.", cancellation);
+                }
+
+                budgetExhausted |= content == ProjectSourceAccess.BudgetExhausted;
+                if (ContainsKey(content))
+                    content = "Error: this content cannot be sent.";
+                messages.Add("{\"role\":\"tool\",\"tool_call_id\":" + JsonFields.WriteString(id) +
+                    ",\"content\":" + JsonFields.WriteString(content) + "}");
+            }
+            return budgetExhausted;
         }
 
         public IReadOnlyList<string> Efforts => Channel == AIChannel.DeepSeek ? DeepSeekEfforts : OpenAICompatibleEfforts;
@@ -106,9 +219,11 @@ namespace Tsui.ProfilerInsight.AI
             }
         }
 
-        private static string SerializeCompletion(CompletionRequest request, string effort)
+        private static string SerializeCompletion(CompletionRequest request, string effort) =>
+            AddReasoningEffort(JsonUtility.ToJson(request), effort);
+
+        private static string AddReasoningEffort(string body, string effort)
         {
-            var body = JsonUtility.ToJson(request);
             // 等级已校验为 ASCII 小写字母，可直接作为 JSON 字符串写入。
             if (effort != null)
                 body = body.Substring(0, body.Length - 1) + ",\"reasoning_effort\":\"" + effort + "\"}";
@@ -126,8 +241,9 @@ namespace Tsui.ProfilerInsight.AI
             return error;
         }
 
-        private string ReadCompletion(string body)
+        private string ReadCompletion(string body, bool acceptTools, out string assistant, out List<string> toolCalls)
         {
+            toolCalls = null;
             try
             {
                 var choices = JsonFields.ReadArray(JsonFields.ReadObject(body)["choices"]);
@@ -137,7 +253,14 @@ namespace Tsui.ProfilerInsight.AI
                 var choice = JsonUtility.FromJson<ChoiceFields>(choices[0]);
                 if (choice?.finish_reason == "length")
                     throw new AIProviderException($"{DisplayName} output was truncated.");
-                var message = JsonFields.ReadObject(fields["message"]);
+                assistant = fields["message"];
+                var message = JsonFields.ReadObject(assistant);
+                if (acceptTools && message.TryGetValue("tool_calls", out var rawCalls) && rawCalls != "null")
+                {
+                    toolCalls = JsonFields.ReadArray(rawCalls);
+                    if (toolCalls.Count > 0)
+                        return null;
+                }
                 var content = choice?.message?.content;
                 if (message["content"][0] != '"' || string.IsNullOrWhiteSpace(content))
                     throw new FormatException();
@@ -147,9 +270,12 @@ namespace Tsui.ProfilerInsight.AI
             }
             catch (Exception error) when (IsJsonError(error))
             {
-                throw new AIProviderException($"{DisplayName} returned an unexpected completion response.");
+                throw UnexpectedCompletion();
             }
         }
+
+        private AIProviderException UnexpectedCompletion() =>
+            new AIProviderException($"{DisplayName} returned an unexpected completion response.");
 
         private bool ContainsKey(string text) => text.IndexOf(key.Value, StringComparison.Ordinal) >= 0;
 

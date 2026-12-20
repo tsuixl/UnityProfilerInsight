@@ -182,6 +182,7 @@ namespace Tsui.ProfilerInsight.Tests.AI
                 Assert.That(call.Input, Is.EqualTo("profile prompt"));
                 Assert.That(call.Arguments, Does.Contain("--ephemeral").And.Contain("--skip-git-repo-check").And.Contain("--ignore-user-config"));
                 Assert.That(After(call.Arguments, "-s"), Is.EqualTo("read-only"));
+                Assert.That(After(call.Arguments, "--disable"), Is.EqualTo("shell_tool"));
                 Assert.That(call.Arguments.Count(argument => argument == "-c"), Is.EqualTo(effort == null ? 1 : 2));
                 if (effort == null)
                     Assert.That(call.Arguments.Any(argument => argument.StartsWith("model_reasoning_effort=", StringComparison.Ordinal)), Is.False);
@@ -202,6 +203,86 @@ namespace Tsui.ProfilerInsight.Tests.AI
             Assert.That(provider.Request(new AIAnalysisRequest("profile prompt", model, effort, TimeSpan.FromSeconds(180)), CancellationToken.None),
                 Is.EqualTo(AnalysisTestData.ValidReport));
             Assert.That(Directory.Exists(workingDirectory), Is.False);
+        }
+
+        [TestCase(AIChannel.ClaudeCli, true, true, "claude.exe")]
+        [TestCase(AIChannel.ClaudeCli, true, false, "claude.exe")]
+        [TestCase(AIChannel.ClaudeCli, false, true, "claude.exe")]
+        [TestCase(AIChannel.ClaudeCli, false, false, "claude.exe")]
+        [TestCase(AIChannel.ClaudeCli, true, true, "claude.cmd")]
+        [TestCase(AIChannel.ClaudeCli, true, true, "claude.bat")]
+        [TestCase(AIChannel.CodexCli, true, true, "codex.cmd")]
+        [TestCase(AIChannel.CodexCli, true, false, "codex.cmd")]
+        [TestCase(AIChannel.CodexCli, false, true, "codex.cmd")]
+        [TestCase(AIChannel.CodexCli, false, false, "codex.cmd")]
+        public void CliUsesOnlyExistingSourceDirectories(AIChannel channel, bool hasAssets, bool hasPackages, string binary)
+        {
+            var projectRoot = Directory.CreateDirectory(Path.Combine(directory, "Project & %value% ^ (源码)")).FullName;
+            var source = new ProjectSourceAccess(projectRoot);
+            var existingDirectories = new List<string>();
+            if (hasAssets)
+                existingDirectories.Add(Directory.CreateDirectory(source.Directories[0]).FullName);
+            if (hasPackages)
+                existingDirectories.Add(Directory.CreateDirectory(source.Directories[1]).FullName);
+
+            var claude = channel == AIChannel.ClaudeCli;
+            var claudeBatch = claude && CliExecutableLocator.IsBatchScript(binary);
+            var canRead = existingDirectories.Count != 0 && !claudeBatch;
+            var request = new AIAnalysisRequest("profile prompt", "chosen-model", "high", TimeSpan.FromSeconds(10), source);
+            var runner = new FakeCliRunner(call =>
+            {
+                var args = call.Arguments;
+                Assert.That(call.Directory, Is.Not.EqualTo(projectRoot));
+                Assert.That(Directory.GetFileSystemEntries(call.Directory).Select(Path.GetFileName),
+                    Is.EqualTo(new[] { claude ? "claude-settings.json" : "report-schema.json" }));
+                if (canRead)
+                {
+                    Assert.That(call.Input, Does.StartWith(request.Prompt + "\n\n## Project source access\n")
+                        .And.Contain("Project root: " + projectRoot)
+                        .And.Contain("Assets/Scripts/Foo.cs")
+                        .And.Contain(claude ? "Read, Grep, and Glob" : "rg, Get-Content, and Get-ChildItem"));
+                    foreach (var path in source.Directories)
+                        Assert.That(call.Input.Contains("\n- " + path + "\n"), Is.EqualTo(existingDirectories.Contains(path)));
+                }
+                else
+                    Assert.That(call.Input, Is.EqualTo(request.Prompt));
+
+                if (claude)
+                {
+                    Assert.That(args.Contains("--json-schema"), Is.EqualTo(!claudeBatch));
+                    if (!claudeBatch)
+                        Assert.That(After(args, "--json-schema"), Is.EqualTo(request.Schema));
+                    Assert.That(After(args, "--tools"), Is.EqualTo(canRead ? "Read,Grep,Glob" : ""));
+                    var toolsIndex = Array.IndexOf(args.ToArray(), "--tools");
+                    Assert.That(args[toolsIndex + 2], Is.EqualTo("--disable-slash-commands"));
+                    var addDirIndex = Array.IndexOf(args.ToArray(), "--add-dir");
+                    if (canRead)
+                    {
+                        Assert.That(addDirIndex, Is.GreaterThanOrEqualTo(0));
+                        Assert.That(args.Skip(addDirIndex + 1).Take(existingDirectories.Count), Is.EqualTo(existingDirectories));
+                        Assert.That(args[addDirIndex + 1 + existingDirectories.Count], Is.EqualTo("--tools"));
+                    }
+                    else
+                        Assert.That(addDirIndex, Is.EqualTo(-1));
+                    Assert.That(After(args, "--permission-mode"), Is.EqualTo("dontAsk"));
+                    Assert.That(args, Does.Not.Contain("--allowedTools").And.Not.Contain("--dangerously-skip-permissions"));
+                    return new CliProcessResult(0, "{\"structured_output\":" + AnalysisTestData.ValidReport + "}");
+                }
+
+                Assert.That(args.Contains("shell_tool"), Is.EqualTo(!canRead));
+                Assert.That(After(args, "-s"), Is.EqualTo("read-only"));
+                Assert.That(args, Does.Contain("--ephemeral").And.Contain("--skip-git-repo-check")
+                    .And.Contain("--ignore-user-config").And.Contain("--ignore-rules").And.Contain("--no-subagents")
+                    .And.Contain("hooks").And.Contain("plugins").And.Contain("web_search=disabled")
+                    .And.Not.Contain("--add-dir").And.Not.Contain("-C"));
+                var schema = Path.Combine(call.Directory, After(args, "--output-schema"));
+                Assert.That(File.ReadAllText(schema), Is.EqualTo(request.Schema));
+                File.WriteAllText(Path.Combine(call.Directory, After(args, "--output-last-message")), AnalysisTestData.ValidReport);
+                return new CliProcessResult(0);
+            });
+            var provider = Create(channel, runner, MakeFile(binary));
+
+            Assert.That(provider.Request(request, CancellationToken.None), Is.EqualTo(AnalysisTestData.ValidReport));
         }
 
         [TestCase(AIChannel.ClaudeCli, "high;rm")]

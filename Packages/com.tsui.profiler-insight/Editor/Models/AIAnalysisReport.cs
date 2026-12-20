@@ -100,6 +100,20 @@ namespace Tsui.ProfilerInsight.Models
             foreach (var item in Evidence)
                 markdown.Append("- ").Append(item).Append('\n');
 
+            if (UsedSource)
+            {
+                markdown.Append("\n## Code Locations\n\n");
+                if (CodeReferences.Count == 0)
+                    markdown.Append("No code locations were reported.\n");
+                foreach (var reference in CodeReferences)
+                {
+                    markdown.Append("- `").Append(reference.File);
+                    if (reference.Line != 0)
+                        markdown.Append(':').Append(reference.Line.ToString(CultureInfo.InvariantCulture));
+                    markdown.Append("` — ").Append(reference.Note).Append('\n');
+                }
+            }
+
             markdown.Append("\n## Inference\n\n").Append(Inference).Append("\n\n## Suggestions\n\n");
             foreach (var item in Suggestions)
                 markdown.Append("- ").Append(item).Append('\n');

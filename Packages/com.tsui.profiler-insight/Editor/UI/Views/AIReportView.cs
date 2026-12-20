@@ -43,10 +43,13 @@ namespace Tsui.ProfilerInsight.UI.Views
                 return;
             }
 
-            var title = AddText(report.Title, true);
+            var title = AddText(report.Title);
             title.name = "report-title";
+            title.AddToClassList("insight-report-title");
             AddText(report.Summary);
             AddSection("Evidence", report.Evidence, true);
+            if (report.UsedSource)
+                AddCodeLocations(report.CodeReferences);
             AddSection("Inference", new[] { report.Inference });
             AddSection("Suggestions", report.Suggestions, true);
             AddSection("Verification", new[] { report.Verification });
@@ -75,13 +78,53 @@ namespace Tsui.ProfilerInsight.UI.Views
                 AddText(bulletList ? $"• {line}" : line);
         }
 
-        private Label AddText(string text, bool bold = false)
+        private void AddCodeLocations(IReadOnlyList<CodeReference> references)
+        {
+            var locations = new VisualElement { name = "code-locations" };
+            Element.Add(locations);
+            AddText("Code Locations", true, locations).AddToClassList("insight-report-heading");
+            if (references.Count == 0)
+                AddText("No code locations were reported.", parent: locations);
+
+            foreach (var reference in references)
+            {
+                var path = reference.Line == 0 ? reference.File : FormattableString.Invariant($"{reference.File}:{reference.Line}");
+                var button = new Button(() => OpenCodeLocation(reference))
+                {
+                    text = path,
+                    tooltip = path,
+                    enableRichText = false
+                };
+                button.AddToClassList("insight-report-location");
+                if (string.IsNullOrEmpty(AssetDatabase.AssetPathToGUID(reference.File, AssetPathToGUIDOptions.OnlyExistingAssets)))
+                {
+                    button.SetEnabled(false);
+                    button.tooltip = "This file is not available in the project.";
+                }
+
+                locations.Add(button);
+                AddText(reference.Note, parent: locations);
+            }
+        }
+
+        private static void OpenCodeLocation(CodeReference reference)
+        {
+            var asset = AssetDatabase.LoadMainAssetAtPath(reference.File);
+            if (asset == null)
+                return;
+            if (reference.Line == 0)
+                AssetDatabase.OpenAsset(asset);
+            else
+                AssetDatabase.OpenAsset(asset, reference.Line);
+        }
+
+        private Label AddText(string text, bool bold = false, VisualElement parent = null)
         {
             var label = new Label(text) { enableRichText = false };
             label.AddToClassList("insight-report-text");
             if (bold)
                 label.style.unityFontStyleAndWeight = FontStyle.Bold;
-            Element.Add(label);
+            (parent ?? Element).Add(label);
             return label;
         }
 

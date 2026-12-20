@@ -170,6 +170,15 @@ namespace Tsui.ProfilerInsight.Tests.Preview
                 ProviderName = "Mock CLI",
                 ModelName = "Preview model",
                 GeneratedAtUtc = new DateTime(2026, 12, 20, 12, 0, 0, DateTimeKind.Utc),
+                UsedSource = true,
+                CodeReferences = new[]
+                {
+                    new CodeReference("Packages/com.tsui.profiler-insight/Editor/Models/AIAnalysisReport.cs", 45,
+                        "An available package script for previewing line navigation."),
+                    new CodeReference("Assets/Scripts/EnemySpawner.cs", 28, "Enemy instantiation occurs here in the sample report."),
+                    new CodeReference("Packages/com.tsui.profiler-insight/Editor/UI/Views/AIReportView.cs", 0,
+                        "An available script without a specific line.")
+                },
                 Evidence = new[]
                 {
                     FormattableString.Invariant($"The main thread took {frame.FrameMs:F1} ms against a {frame.BaselineMs:F1} ms baseline."),

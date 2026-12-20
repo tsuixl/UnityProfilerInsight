@@ -54,19 +54,29 @@ namespace Tsui.ProfilerInsight.AI
             string directory, CancellationToken cancellation)
         {
             File.WriteAllText(Path.Combine(directory, SettingsFile), "{\"disableAllHooks\":true}", CliProcessRunner.Utf8);
+            var isBatchScript = CliExecutableLocator.IsBatchScript(executable);
+            // 首轮 cmd 参数转义无法保证批处理包装器后续转发目录路径的方式。
+            var sourceDirectories = isBatchScript ? Array.Empty<string>() : ExistingSourceDirectories(request);
             var arguments = new List<string> { "-p", "--output-format", "json" };
-            if (!CliExecutableLocator.IsBatchScript(executable))
+            if (!isBatchScript)
                 arguments.AddRange(new[] { "--json-schema", request.Schema });
             AddModel(arguments, request.Model);
             if (effort != null)
                 arguments.AddRange(new[] { "--effort", effort });
+            if (sourceDirectories.Length != 0)
+            {
+                arguments.Add("--add-dir");
+                arguments.AddRange(sourceDirectories);
+            }
             arguments.AddRange(new[]
             {
-                "--tools", "", "--disable-slash-commands", "--no-session-persistence", "--strict-mcp-config",
+                "--tools", sourceDirectories.Length == 0 ? "" : "Read,Grep,Glob",
+                "--disable-slash-commands", "--no-session-persistence", "--strict-mcp-config",
                 "--permission-mode", "dontAsk", "--setting-sources", "", "--settings", SettingsFile
             });
 
-            var result = Run(executable, arguments, request.Prompt, directory, request.Timeout, cancellation);
+            var prompt = BuildSourcePrompt(request, sourceDirectories, "Use Read, Grep, and Glob to inspect source files.");
+            var result = Run(executable, arguments, prompt, directory, request.Timeout, cancellation);
             string structured = null;
             string reportText = null;
             var output = result.Stdout.Trim();

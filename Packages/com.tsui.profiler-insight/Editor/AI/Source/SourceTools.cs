@@ -17,6 +17,8 @@ namespace Tsui.ProfilerInsight.AI
             "\"properties\":{\"path\":{\"type\":\"string\"},\"start_line\":{\"type\":\"integer\"},\"line_count\":{\"type\":\"integer\"}}}";
         private const string ListSchema = "{\"type\":\"object\",\"additionalProperties\":false,\"required\":[\"path\"]," +
             "\"properties\":{\"path\":{\"type\":\"string\"}}}";
+        private const string SourceScope = " Only source files under Assets/ and Packages/ can be accessed. " +
+            "Use project-relative paths, for example Assets/Scripts/Foo.cs.";
 
         public static readonly string OpenAIToolsJson = "[" +
             Definition(SearchCode, "Find literal text in source files, optionally within a project-relative path.", SearchSchema) + "," +
@@ -51,19 +53,21 @@ namespace Tsui.ProfilerInsight.AI
         }
 
         private static string Definition(string name, string description, string schema) =>
-            "{\"type\":\"function\",\"function\":{\"name\":\"" + name + "\",\"description\":\"" +
-            description + "\",\"parameters\":" + schema + "}}";
+            "{\"type\":\"function\",\"function\":{\"name\":\"" + name + "\",\"description\":" +
+            JsonFields.WriteString(description + SourceScope) + ",\"parameters\":" + schema + "}}";
 
         private static string Text(Dictionary<string, string> fields, string name, bool optional = false)
         {
-            if (!fields.TryGetValue(name, out var value) && optional)
+            fields.TryGetValue(name, out var value);
+            if (optional && (value == null || value == "null"))
                 return null;
-            return JsonFields.ReadString(value);
+            var text = JsonFields.ReadString(value);
+            return optional && string.IsNullOrWhiteSpace(text) ? null : text;
         }
 
         private static int Integer(Dictionary<string, string> fields, string name, int defaultValue)
         {
-            if (!fields.TryGetValue(name, out var value))
+            if (!fields.TryGetValue(name, out var value) || value == "null")
                 return defaultValue;
             if (!int.TryParse(value, NumberStyles.AllowLeadingSign, CultureInfo.InvariantCulture, out var number))
                 throw new FormatException();

@@ -65,6 +65,22 @@
     white-space: normal;
 }
 
+.insight-report-title {
+    font-size: 14px;
+}
+
+.insight-report-location {
+    align-self: flex-start;
+    max-width: 100%;
+    margin-left: 0;
+    margin-right: 0;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+    -unity-text-align: middle-left;
+    -unity-font-style: normal;
+}
+
 .insight-report-actions {
     flex-direction: row;
     flex-wrap: wrap;

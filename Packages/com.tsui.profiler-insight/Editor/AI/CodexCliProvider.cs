@@ -73,20 +73,25 @@ namespace Tsui.ProfilerInsight.AI
         protected override string RequestInDirectory(string executable, AIAnalysisRequest request, string effort,
             string directory, CancellationToken cancellation)
         {
+            var sourceDirectories = ExistingSourceDirectories(request);
             File.WriteAllText(Path.Combine(directory, SchemaFile), request.Schema, CliProcessRunner.Utf8);
             var arguments = new List<string>
             {
                 "exec", "--ephemeral", "--skip-git-repo-check", "-s", "read-only",
-                "--ignore-user-config", "--ignore-rules", "--no-subagents",
-                "--disable", "shell_tool", "--disable", "hooks", "--disable", "plugins",
-                "-c", "web_search=disabled"
+                "--ignore-user-config", "--ignore-rules", "--no-subagents"
             };
+            if (sourceDirectories.Length == 0)
+                arguments.AddRange(new[] { "--disable", "shell_tool" });
+            arguments.AddRange(new[] { "--disable", "hooks", "--disable", "plugins", "-c", "web_search=disabled" });
             if (effort != null)
                 arguments.AddRange(new[] { "-c", "model_reasoning_effort=" + effort });
             AddModel(arguments, request.Model);
             arguments.AddRange(new[] { "--output-schema", SchemaFile, "--output-last-message", ReportFile, "-" });
 
-            var result = Run(executable, arguments, request.Prompt, directory, request.Timeout, cancellation);
+            // read-only 沙箱不限制读取范围，允许读取的目录只能通过提示词约束。
+            var prompt = BuildSourcePrompt(request, sourceDirectories,
+                "Inspect source using only read-only shell commands such as rg, Get-Content, and Get-ChildItem.");
+            var result = Run(executable, arguments, prompt, directory, request.Timeout, cancellation);
             EnsureSuccess(result);
 
             var report = new FileInfo(Path.Combine(directory, ReportFile));

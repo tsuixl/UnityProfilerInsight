@@ -154,9 +154,13 @@ namespace Tsui.ProfilerInsight.Tests.AI
         public void SourceToolsShareDefinitionsAndDispatchJsonArguments()
         {
             Write("Assets/Example.cs", string.Join("\n", Enumerable.Range(1, 201).Select(line => $"Value {line}")));
-            var names = JsonFields.ReadArray(SourceTools.OpenAIToolsJson).Select(item =>
-                JsonFields.ReadString(JsonFields.ReadObject(JsonFields.ReadObject(item)["function"])["name"]));
+            var functions = JsonFields.ReadArray(SourceTools.OpenAIToolsJson).Select(item =>
+                JsonFields.ReadObject(JsonFields.ReadObject(item)["function"])).ToArray();
+            var names = functions.Select(function => JsonFields.ReadString(function["name"]));
             Assert.That(names, Is.EqualTo(new[] { "search_code", "read_file", "list_directory" }));
+            foreach (var function in functions)
+                Assert.That(JsonFields.ReadString(function["description"]), Does.Contain("Assets/").And.Contain("Packages/")
+                    .And.Contain("project-relative").And.Contain("Assets/Scripts/Foo.cs"));
             Assert.That(Execute("search_code", "{\"query\":\"val\\u0075e 201\"}"), Is.EqualTo("Assets/Example.cs:201: Value 201\n"));
             Assert.That(Execute("search_code", "{\"query\":\"201\",\"path\":\"Packages\"}"), Is.EqualTo("No matches found."));
             Assert.That(Execute("read_file", "{\"path\":\"Assets/Example.cs\"}"), Does.Contain("1: Value 1\n")
@@ -166,14 +170,37 @@ namespace Tsui.ProfilerInsight.Tests.AI
             Assert.That(Execute("list_directory", "{\"path\":\"Assets\"}"), Is.EqualTo("Assets/Example.cs\n"));
         }
 
+        [TestCase("null")]
+        [TestCase("\"\"")]
+        [TestCase("\" \\t \"")]
+        public void EmptyOptionalSearchPathUsesBothSourceRoots(string path)
+        {
+            Write("Assets/Example.cs", "SearchHere");
+            Write("Packages/Other.cs", "SearchHere");
+            Assert.That(Execute("search_code", "{\"query\":\"SearchHere\",\"path\":" + path + "}"),
+                Does.Contain("Assets/Example.cs:1: SearchHere\n").And.Contain("Packages/Other.cs:1: SearchHere\n"));
+        }
+
+        [Test]
+        public void NullReadBoundsUseTheDefaultStartAndCount()
+        {
+            Write("Assets/Example.cs", string.Join("\n", Enumerable.Range(1, 201).Select(line => $"Value {line}")));
+            Assert.That(Execute("read_file", "{\"path\":\"Assets/Example.cs\",\"start_line\":null,\"line_count\":null}"),
+                Does.Contain("1: Value 1\n").And.EndWith("200: Value 200\n"));
+        }
+
         [TestCase("unknown", "{}")]
         [TestCase("search_code", "{")]
         [TestCase("search_code", "{}")]
-        [TestCase("search_code", "{\"query\":\"Foo\",\"path\":null}")]
+        [TestCase("search_code", "{\"query\":null}")]
+        [TestCase("search_code", "{\"query\":5}")]
+        [TestCase("search_code", "{\"query\":\"Foo\",\"path\":5}")]
+        [TestCase("read_file", "{\"path\":null}")]
         [TestCase("read_file", "{\"path\":\"Assets/Example.cs\",\"start_line\":\"2\"}")]
         [TestCase("read_file", "{\"line_count\":1}")]
         [TestCase("list_directory", "[]")]
         [TestCase("list_directory", "{}")]
+        [TestCase("list_directory", "{\"path\":null}")]
         public void InvalidToolInputsReturnErrors(string tool, string json)
         {
             Assert.That(Execute(tool, json), Does.StartWith("Error:"));
@@ -219,6 +246,25 @@ namespace Tsui.ProfilerInsight.Tests.AI
             Write("Assets/Unexpected.cs", "public struct Foo\n" + string.Join("\n", Enumerable.Repeat("// line", 100)));
             Assert.That(Build("Foo.Missing()"), Does.StartWith("--- Assets/Unexpected.cs (lines 1-80)")
                 .And.EndWith("80: // line\n"));
+        }
+
+        [Test]
+        public void UnresolvedEngineMarkerDoesNotPreventMatchingProjectTypeDeclarations()
+        {
+            Write("Assets/A.cs", "class spike\n{\n    void Update() { Wrong(); }\n}\n");
+            Write("Assets/B.cs", "namespace Game\n{\n    struct Spike\n    {\n        void Update() { Work(); }\n    }\n}\n");
+            var frame = new FrameAnalysis
+            {
+                TopMarkers = new[]
+                {
+                    new MarkerDelta { Name = "UnityEngine.Camera.Render()", SelfMs = 10 },
+                    new MarkerDelta { Name = "Game.Spike.Update()", SelfMs = 5 }
+                }
+            };
+
+            Assert.That(SourceExcerpts.Build(frame, access, CancellationToken.None),
+                Does.StartWith("--- Assets/B.cs (lines 5-5)").And.Contain("5:         void Update() { Work(); }")
+                    .And.Not.Contain("Camera").And.Not.Contain("Wrong"));
         }
 
         [Test]

@@ -119,6 +119,47 @@ namespace Tsui.ProfilerInsight.Tests.AI
         }
 
         [Test]
+        public void MarkdownIncludesCodeLocationsBetweenEvidenceAndInference()
+        {
+            var report = AnalysisReportParser.Parse(AnalysisTestData.ValidReport);
+            report.UsedSource = true;
+            report.CodeReferences = new[]
+            {
+                new CodeReference("Assets/Scripts/Spawner.cs", 12, "Instantiation"),
+                new CodeReference("Packages/com.example/Shaders/Water.shader", 0, "Review this shader")
+            };
+
+            var markdown = report.ToMarkdown();
+
+            Assert.That(markdown, Does.Contain("## Code Locations\n\n" +
+                "- `Assets/Scripts/Spawner.cs:12` — Instantiation\n" +
+                "- `Packages/com.example/Shaders/Water.shader` — Review this shader\n\n## Inference"));
+            Assert.That(markdown.IndexOf("## Evidence", StringComparison.Ordinal),
+                Is.LessThan(markdown.IndexOf("## Code Locations", StringComparison.Ordinal)));
+        }
+
+        [Test]
+        public void MarkdownShowsEmptyCodeLocationsWhenSourceWasUsed()
+        {
+            var report = AnalysisReportParser.Parse(AnalysisTestData.ValidReport);
+            report.UsedSource = true;
+
+            Assert.That(report.ToMarkdown(),
+                Does.Contain("## Code Locations\n\nNo code locations were reported.\n\n## Inference"));
+        }
+
+        [Test]
+        public void MarkdownOmitsCodeLocationsWhenSourceWasNotUsed()
+        {
+            var report = AnalysisReportParser.Parse(AnalysisTestData.ValidReport);
+            var originalMarkdown = report.ToMarkdown();
+            report.CodeReferences = new[] { new CodeReference("Assets/Scripts/Spawner.cs", 12, "Instantiation") };
+
+            Assert.That(report.ToMarkdown(), Does.Not.Contain("Code Locations"));
+            Assert.That(report.ToMarkdown(), Is.EqualTo(originalMarkdown));
+        }
+
+        [Test]
         public void ReportLanguageDoesNotChangeJsonFieldNamesOrEnumValues()
         {
             var frame = AnalysisTestData.CreateFrame();

@@ -24,11 +24,15 @@ v0.1.0 的目标是打通“发现卡顿、查看帧证据、按需 AI 分析”
 - 真机 Development Build 连接下的帧读取与卡顿检测（M1–M2 仅在 Editor 下验证）
 - 真实项目下卡顿快照的典型体积（单个快照的节点上限为 20000）
 - DeepSeek 与 OpenAI 兼容通道的真实调用（模型名以 `/models` 接口为准，JSON 输出用 `response_format`，思考等级用 `reasoning_effort`，尚未用真实 Key 验证）
-- Claude Code CLI 与 Codex CLI 的真实分析调用（已验证登录状态查询，`--effort` 与 `-c model_reasoning_effort` 尚未验证）
+- Claude Code CLI 的真实分析调用与 `--effort`（已验证登录状态查询）
+- 四种通道读取源码的真实调用尚未验证。待检查 Claude Code 的目录访问限制、Codex 是否按提示词只读工程目录，以及 DeepSeek 与 OpenAI 兼容通道的函数调用循环。
+
+## 已验证
+
+- Codex CLI 的真实分析调用与思考等级参数（`gpt-6.2-sol`、`-c model_reasoning_effort=high`、中文报告）
 
 ## v0.1.0 之后
 
 - MCP Server
-- AI 自动检索项目源码
 - 周期性卡顿分析
 - 多版本性能回归对比

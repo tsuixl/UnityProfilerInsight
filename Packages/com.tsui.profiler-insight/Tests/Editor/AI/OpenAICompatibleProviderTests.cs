@@ -1,5 +1,6 @@
 using System;
 using System.Collections.Generic;
+using System.IO;
 using System.Linq;
 using System.Net;
 using System.Threading;
@@ -216,6 +217,220 @@ namespace Tsui.ProfilerInsight.Tests.AI
             AssertSafeError(Create(http), "containing credentials");
         }
 
+        [TestCase(AIChannel.DeepSeek)]
+        [TestCase(AIChannel.OpenAICompatible)]
+        public void BothChannelsReplayTheRawAssistantMessageAndSendAllToolResults(AIChannel channel)
+        {
+            const string line = "    Log(\"A\\B\");";
+            using var project = new SourceProject("class Spike {\n" + line + "\n}");
+            var assistant = AssistantCalls(
+                ToolCall("read-id", "read_file", "{\"path\":\"Assets/Spike.cs\"}"),
+                ToolCall("search-id", "search_code", "{\"query\":\"\\\"A\\\\B\\\"\"}"));
+            var http = WithResponses(ToolCompletion(assistant), Report());
+            var provider = new OpenAICompatibleProvider(channel, http, "https://example.invalid/v1",
+                "test-model", new ResolvedApiKey(FakeKey));
+            const string prompt = "JSON with \"quotes\", a \\ and control \u0001.\n中文";
+            var request = new AIAnalysisRequest(prompt, "source-\"model\"", "low", Timeout, project.Access);
+
+            Assert.That(provider.Request(request, CancellationToken.None), Is.EqualTo(AnalysisTestData.ValidReport));
+            Assert.That(http.Requests, Has.Count.EqualTo(2));
+            var first = JsonFields.ReadObject(http.Requests[0].Body);
+            Assert.That(JsonFields.ReadString(first["model"]), Is.EqualTo("source-\"model\""));
+            Assert.That(first["tools"], Is.EqualTo(SourceTools.OpenAIToolsJson));
+            Assert.That(first["stream"], Is.EqualTo("false"));
+            Assert.That(first["response_format"], Is.EqualTo("{\"type\":\"json_object\"}"));
+            Assert.That(first["reasoning_effort"], Is.EqualTo("\"low\""));
+            var initialMessages = JsonFields.ReadArray(first["messages"]);
+            Assert.That(initialMessages, Has.Count.EqualTo(2));
+            Assert.That(JsonFields.ReadString(JsonFields.ReadObject(initialMessages[0])["content"]), Is.EqualTo(
+                "Use the provided tools to inspect project source when it helps. " +
+                "When you are done, respond only with a JSON object matching the requested schema."));
+            Assert.That(JsonFields.ReadString(JsonFields.ReadObject(initialMessages[1])["content"]), Is.EqualTo(prompt));
+
+            var messages = Messages(http, 1);
+            Assert.That(messages, Has.Count.EqualTo(5));
+            Assert.That(messages[0], Is.EqualTo(initialMessages[0]));
+            Assert.That(messages[1], Is.EqualTo(initialMessages[1]));
+            Assert.That(messages[2], Is.EqualTo(assistant));
+            AssertToolMessage(messages[3], "read-id", "Assets/Spike.cs (3 lines)\n1: class Spike {\n2: " + line + "\n3: }\n");
+            AssertToolMessage(messages[4], "search-id", "Assets/Spike.cs:2: " + line.Trim() + "\n");
+        }
+
+        [Test]
+        public void RequestTwelveDisablesToolsAndRejectsFurtherCalls()
+        {
+            using var project = new SourceProject();
+            var response = ToolCompletion(ReadCall());
+            var http = new FakeHttpTransport { Respond = () => response };
+
+            var error = Assert.Throws<AIProviderException>(() => RequestWithSource(http, project));
+            Assert.That(error.Message, Is.EqualTo("OpenAI Compatible API did not produce a report after reading source."));
+            Assert.That(http.Requests, Has.Count.EqualTo(12));
+            Assert.That(http.Requests.Take(11).All(request => !JsonFields.ReadObject(request.Body).ContainsKey("tool_choice")),
+                Is.True);
+            var last = JsonFields.ReadObject(http.Requests[11].Body);
+            Assert.That(last["tool_choice"], Is.EqualTo("\"none\""));
+            Assert.That(last["tools"], Is.EqualTo(SourceTools.OpenAIToolsJson));
+        }
+
+        [Test]
+        public void ExhaustedBudgetForcesTheNextRequestToProduceTheReport()
+        {
+            using var project = new SourceProject();
+            for (var index = 0; index < 30; index++)
+                project.Access.ListDirectory("Assets");
+            var http = WithResponses(ToolCompletion(ReadCall()), Report());
+
+            Assert.That(RequestWithSource(http, project), Is.EqualTo(AnalysisTestData.ValidReport));
+            Assert.That(http.Requests, Has.Count.EqualTo(2));
+            var next = JsonFields.ReadObject(http.Requests[1].Body);
+            Assert.That(next["tool_choice"], Is.EqualTo("\"none\""));
+            Assert.That(next["tools"], Is.EqualTo(SourceTools.OpenAIToolsJson));
+            AssertToolMessage(Messages(http, 1)[3], "read-id", ProjectSourceAccess.BudgetExhausted);
+        }
+
+        [Test]
+        public void ToolLoopDoesNotRetryAReasoningEffortRejection()
+        {
+            using var project = new SourceProject();
+            var http = WithResponses(new HttpResult(400, "reasoning_\\u0065ffort, response_format and tools " + FakeKey));
+
+            var error = Assert.Throws<AIProviderException>(() => RequestWithSource(http, project));
+            Assert.That(error.Message, Does.Contain("rejected the reasoning effort").And.Not.Contain(FakeKey));
+            Assert.That(http.Requests, Has.Count.EqualTo(1));
+        }
+
+        [Test]
+        public void ToolLoopDropsResponseFormatForTheRetryAndLaterRounds()
+        {
+            using var project = new SourceProject();
+            var http = WithResponses(new HttpResult(400, "response_format with tools is unsupported"),
+                ToolCompletion(ReadCall()), Report());
+
+            Assert.That(RequestWithSource(http, project), Is.EqualTo(AnalysisTestData.ValidReport));
+            Assert.That(http.Requests, Has.Count.EqualTo(3));
+            var initial = JsonFields.ReadObject(http.Requests[0].Body);
+            Assert.That(initial.Remove("response_format"), Is.True);
+            Assert.That(JsonFields.ReadObject(http.Requests[1].Body), Is.EqualTo(initial));
+            var final = JsonFields.ReadObject(http.Requests[2].Body);
+            Assert.That(final.ContainsKey("response_format"), Is.False);
+            Assert.That(final["tools"], Is.EqualTo(SourceTools.OpenAIToolsJson));
+            Assert.That(Messages(http, 2), Has.Count.EqualTo(4));
+        }
+
+        [TestCase(false)]
+        [TestCase(true)]
+        public void FirstRoundToolRejectionFallsBackToTheOriginalRequest(bool rejectedFormat)
+        {
+            using var project = new SourceProject();
+            var responses = new List<HttpResult>();
+            if (rejectedFormat)
+                responses.Add(new HttpResult(400, "unsupported response_format"));
+            responses.Add(new HttpResult(400, "unsupported TOOL_CALLS"));
+            responses.Add(Report());
+            var http = WithResponses(responses.ToArray());
+
+            Assert.That(RequestWithSource(http, project), Is.EqualTo(AnalysisTestData.ValidReport));
+            Assert.That(http.Requests, Has.Count.EqualTo(responses.Count));
+            var original = rejectedFormat
+                ? WithResponses(new HttpResult(400, "unsupported response_format"), Report())
+                : WithResponses(Report());
+            Assert.That(Create(original).Request(new AIAnalysisRequest("JSON please", null, "low", Timeout), CancellationToken.None),
+                Is.EqualTo(AnalysisTestData.ValidReport));
+            Assert.That(http.Requests.Last().Body, Is.EqualTo(original.Requests.Last().Body));
+        }
+
+        [Test]
+        public void LaterRoundToolRejectionIsReportedWithoutFallback()
+        {
+            using var project = new SourceProject();
+            var http = WithResponses(ToolCompletion(ReadCall()), new HttpResult(400, "unsupported tools " + FakeKey));
+
+            var error = Assert.Throws<AIProviderException>(() => RequestWithSource(http, project));
+            Assert.That(error.Message, Does.Contain("HTTP 400").And.Not.Contain(FakeKey));
+            Assert.That(http.Requests, Has.Count.EqualTo(2));
+        }
+
+        [Test]
+        public void ToolRoundsShareOneTimeout()
+        {
+            using var project = new SourceProject();
+            var response = ToolCompletion(ReadCall());
+            var timeout = TimeSpan.FromSeconds(1);
+            var http = new FakeHttpTransport();
+            http.Respond = () =>
+            {
+                if (http.Requests.Count == 2)
+                    Thread.Sleep(http.Requests[1].Timeout + TimeSpan.FromMilliseconds(20));
+                return response;
+            };
+            var request = new AIAnalysisRequest("JSON please", null, null, timeout, project.Access);
+
+            var error = Assert.Throws<AIProviderException>(() => Create(http).Request(request, CancellationToken.None));
+            Assert.That(error.Message, Does.Contain("timed out"));
+            Assert.That(http.Requests, Has.Count.EqualTo(2));
+            Assert.That(http.Requests[1].Timeout, Is.LessThan(http.Requests[0].Timeout));
+        }
+
+        [Test]
+        public void CancellationBetweenToolRoundsStopsProcessingTheResponse()
+        {
+            using var project = new SourceProject();
+            using var cancellation = new CancellationTokenSource();
+            var http = new FakeHttpTransport
+            {
+                Respond = () =>
+                {
+                    cancellation.Cancel();
+                    return ToolCompletion(ReadCall());
+                }
+            };
+
+            var error = Assert.Throws<OperationCanceledException>(() => RequestWithSource(http, project, cancellation.Token));
+            Assert.That(error.Message, Is.EqualTo("OpenAI Compatible API request was cancelled."));
+            Assert.That(error.CancellationToken, Is.EqualTo(cancellation.Token));
+            Assert.That(http.Requests, Has.Count.EqualTo(1));
+        }
+
+        [Test]
+        public void ToolContentsContainingTheKeyAreReplacedBeforeSending()
+        {
+            using var project = new SourceProject("// " + FakeKey);
+            var http = WithResponses(ToolCompletion(ReadCall()), Report());
+
+            Assert.That(RequestWithSource(http, project), Is.EqualTo(AnalysisTestData.ValidReport));
+            Assert.That(http.Requests[1].Body, Does.Not.Contain(FakeKey));
+            AssertToolMessage(Messages(http, 1)[3], "read-id", "Error: this content cannot be sent.");
+        }
+
+        [TestCase("{}")]
+        [TestCase("[{}]")]
+        [TestCase("[{\"id\":\"read-id\"}]")]
+        [TestCase("[{\"id\":1,\"function\":{\"name\":\"read_file\",\"arguments\":\"{}\"}}]")]
+        [TestCase("[{\"id\":\"read-id\",\"function\":{\"name\":null,\"arguments\":\"{}\"}}]")]
+        [TestCase("[{\"id\":\"read-id\",\"function\":{\"name\":\"read_file\",\"arguments\":{}}}]")]
+        public void InvalidToolCallEnvelopesReturnAnUnexpectedCompletionError(string calls)
+        {
+            using var project = new SourceProject();
+            var http = WithResponses(ToolCompletion("{\"content\":null,\"tool_calls\":" + calls + "}"));
+
+            var error = Assert.Throws<AIProviderException>(() => RequestWithSource(http, project));
+            Assert.That(error.Message, Is.EqualTo("OpenAI Compatible API returned an unexpected completion response."));
+            Assert.That(http.Requests, Has.Count.EqualTo(1));
+        }
+
+        [TestCase("null")]
+        [TestCase("[]")]
+        public void EmptyToolCallsAllowTheFinalReport(string calls)
+        {
+            using var project = new SourceProject();
+            var http = WithResponses(new HttpResult(200, "{\"choices\":[{\"finish_reason\":\"stop\",\"message\":{\"content\":" +
+                JsonFields.WriteString(AnalysisTestData.ValidReport) + ",\"tool_calls\":" + calls + "}}]}"));
+
+            Assert.That(RequestWithSource(http, project), Is.EqualTo(AnalysisTestData.ValidReport));
+            Assert.That(http.Requests, Has.Count.EqualTo(1));
+        }
+
         [Test]
         public void FetchesModelIdsWithoutRequiringASelectedModel()
         {
@@ -291,6 +506,62 @@ namespace Tsui.ProfilerInsight.Tests.AI
             var error = Assert.Throws<AIProviderException>(() => provider.Request(new AIAnalysisRequest("JSON please", null, null, Timeout), CancellationToken.None));
             Assert.That(error.Message, Does.Contain(expected).And.Not.Contain(FakeKey));
             Assert.That(error.InnerException, Is.Null);
+        }
+
+        private static FakeHttpTransport WithResponses(params HttpResult[] responses) =>
+            new FakeHttpTransport { Respond = new Queue<HttpResult>(responses).Dequeue };
+
+        private static HttpResult Report() => new HttpResult(200, FakeHttpTransport.Completion(AnalysisTestData.ValidReport));
+
+        private static string RequestWithSource(FakeHttpTransport http, SourceProject project,
+            CancellationToken cancellation = default) =>
+            Create(http).Request(new AIAnalysisRequest("JSON please", null, "low", Timeout, project.Access), cancellation);
+
+        private static List<string> Messages(FakeHttpTransport http, int index) =>
+            JsonFields.ReadArray(JsonFields.ReadObject(http.Requests[index].Body)["messages"]);
+
+        private static void AssertToolMessage(string raw, string id, string content)
+        {
+            var message = JsonFields.ReadObject(raw);
+            Assert.That(JsonFields.ReadString(message["role"]), Is.EqualTo("tool"));
+            Assert.That(JsonFields.ReadString(message["tool_call_id"]), Is.EqualTo(id));
+            Assert.That(JsonFields.ReadString(message["content"]), Is.EqualTo(content));
+        }
+
+        private static string ToolCall(string id, string name, string arguments) =>
+            "{\"id\":" + JsonFields.WriteString(id) + ",\"type\":\"function\",\"function\":{\"name\":" +
+            JsonFields.WriteString(name) + ",\"arguments\":" + JsonFields.WriteString(arguments) + "}}";
+
+        private static string AssistantCalls(params string[] calls) =>
+            "{ \"role\":\"assistant\", \"content\":null, \"reasoning_content\":\"Inspect source \\u0066irst.\\n\", " +
+            "\"tool_calls\":[" + string.Join(",", calls) + "] }";
+
+        private static string ReadCall() =>
+            AssistantCalls(ToolCall("read-id", "read_file", "{\"path\":\"Assets/Spike.cs\"}"));
+
+        private static HttpResult ToolCompletion(string assistant) =>
+            new HttpResult(200, "{\"choices\":[{\"finish_reason\":\"tool_calls\",\"message\":" + assistant + "}]}");
+
+        private sealed class SourceProject : IDisposable
+        {
+            public SourceProject(string contents = "class Spike {}")
+            {
+                var root = Path.Combine(Path.GetTempPath(), "ProfilerInsight-" + Guid.NewGuid().ToString("N"));
+                Access = new ProjectSourceAccess(root);
+                Directory.CreateDirectory(Path.Combine(root, "Assets"));
+                try
+                {
+                    File.WriteAllText(Path.Combine(root, "Assets", "Spike.cs"), contents);
+                }
+                catch
+                {
+                    Dispose();
+                    throw;
+                }
+            }
+
+            public ProjectSourceAccess Access { get; }
+            public void Dispose() => Directory.Delete(Access.ProjectRoot, recursive: true);
         }
 
         [Serializable]

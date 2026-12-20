@@ -168,6 +168,58 @@ namespace Tsui.ProfilerInsight.Tests.UI
         }
 
         [Test]
+        public void ShowsCodeLocationsWithNavigationLimitedToAvailableAssets()
+        {
+            var view = new AIReportView(new ScrollView());
+            const string packageFile = "Packages/com.tsui.profiler-insight/Editor/Models/AIAnalysisReport.cs";
+            const string missingFile = "Assets/ProfilerInsightTests/MissingCodeLocation.cs";
+            var report = new AIAnalysisReport
+            {
+                Title = "主线程耗时增加",
+                UsedSource = true,
+                CodeReferences = new[]
+                {
+                    new CodeReference(packageFile, 45, "Check <b>this line</b>."),
+                    new CodeReference(missingFile, 0, "No line number.")
+                }
+            };
+
+            view.Bind(report, default, null, null);
+
+            var title = view.Element.Q<Label>("report-title");
+            Assert.That(title.style.unityFontStyleAndWeight.value, Is.Not.EqualTo(UnityEngine.FontStyle.Bold));
+            Assert.That(title.ClassListContains("insight-report-title"), Is.True);
+            var locations = view.Element.Q("code-locations");
+            Assert.That(locations, Is.Not.Null);
+            var buttons = locations.Query<Button>(className: "insight-report-location").ToList();
+            Assert.That(buttons.Select(button => button.text), Is.EqualTo(new[] { packageFile + ":45", missingFile }));
+            Assert.That(buttons[0].enabledSelf, Is.True);
+            Assert.That(buttons[0].enableRichText, Is.False);
+            Assert.That(buttons[1].enabledSelf, Is.False);
+            Assert.That(buttons[1].tooltip, Is.EqualTo("This file is not available in the project."));
+            Assert.That(locations.Query<Label>().ToList().Single(label => label.text == report.CodeReferences[0].Note)
+                .enableRichText, Is.False);
+        }
+
+        [TestCase(true)]
+        [TestCase(false)]
+        public void ShowsEmptyCodeLocationsOnlyWhenSourceWasUsed(bool usedSource)
+        {
+            var view = new AIReportView(new ScrollView());
+            view.Bind(new AIAnalysisReport { UsedSource = usedSource }, default, null, null);
+
+            var locations = view.Element.Q("code-locations");
+            if (usedSource)
+            {
+                Assert.That(locations, Is.Not.Null);
+                Assert.That(locations.Query<Label>().ToList().Select(label => label.text),
+                    Is.EqualTo(new[] { "Code Locations", "No code locations were reported." }));
+            }
+            else
+                Assert.That(locations, Is.Null);
+        }
+
+        [Test]
         public void FailureAndRunningStateFollowTheSelectedRecord()
         {
             var data = new MockInsightDataProvider();

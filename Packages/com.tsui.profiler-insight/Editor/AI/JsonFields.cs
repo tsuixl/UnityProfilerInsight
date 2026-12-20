@@ -1,6 +1,7 @@
 using System;
 using System.Collections.Generic;
 using System.Globalization;
+using System.Text;
 using System.Text.RegularExpressions;
 
 namespace Tsui.ProfilerInsight.AI
@@ -35,6 +36,31 @@ namespace Tsui.ProfilerInsight.AI
             if (value == null || value.Length < 2 || value[0] != '"' || value[value.Length - 1] != '"')
                 throw new FormatException();
             return DecodeEscapes(value.Substring(1, value.Length - 2));
+        }
+
+        public static string WriteString(string value)
+        {
+            var result = new StringBuilder().Append('"');
+            foreach (var character in value)
+            {
+                switch (character)
+                {
+                    case '"': result.Append("\\\""); break;
+                    case '\\': result.Append("\\\\"); break;
+                    case '\b': result.Append("\\b"); break;
+                    case '\f': result.Append("\\f"); break;
+                    case '\n': result.Append("\\n"); break;
+                    case '\r': result.Append("\\r"); break;
+                    case '\t': result.Append("\\t"); break;
+                    default:
+                        if (character < ' ')
+                            result.Append("\\u").Append(((int)character).ToString("x4", CultureInfo.InvariantCulture));
+                        else
+                            result.Append(character);
+                        break;
+                }
+            }
+            return result.Append('"').ToString();
         }
 
         public static Dictionary<string, string> ReadObject(string json)
